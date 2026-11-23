@@ -108,6 +108,23 @@ assert (session.root / 'stills-workflow.json').read_bytes() == original
 assert session.database.load_alignment() is None
 assert window.production_session.database.path != session.database.path
 
+# Native Kdenlive export uses this part and the edited cuts, alongside MP4.
+from PySide6.QtWidgets import QPushButton
+import xml.etree.ElementTree as ET
+assert any(b.text() == 'Export Video' for b in window.video.findChildren(QPushButton))
+kdenlive_button = next(b for b in window.video.findChildren(QPushButton) if b.text() == 'Export to Kdenlive')
+kdenlive_button.click()
+exports = list((session.root / 'Video Out' / 'Kdenlive').glob('*/*.kdenlive'))
+assert len(exports) == 1
+native = ET.parse(exports[0]).getroot()
+entries = native.find("playlist[@id='video_track_a']").findall('entry')
+assert len(entries) == 2
+assert int(entries[0].attrib['out']) + 1 == round(.75 * plan.settings.frame_rate)
+assert (exports[0].parent / 'media/narration.wav').read_bytes() == Path(plan.audio_path).read_bytes()
+kdenlive_button.click()
+assert len(list((session.root / 'Video Out' / 'Kdenlive').glob('*/*.kdenlive'))) == 2
+assert (session.root / 'stills-workflow.json').read_bytes() == original
+
 window.video_parts.setCurrentRow(1)
 assert window.production_session.project.audio_path == 'output/chapters/02 Second.wav'
 assert len(window.production_state.scenes) == 1

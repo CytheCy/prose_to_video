@@ -256,7 +256,10 @@ class MainWindow(QMainWindow):
         self.video.layout().addWidget(QLabel('Timeline timing'))
         self.video.layout().addWidget(self.timeline_mode)
         self.video_actions = self.buttons(self.video,[('Build Timeline from Stills + Audio',self.build), ('Align Narration…',self.align),
-            ('Review Narration…',self.correct_alignment), ('Preview Export',self.preview_export), ('Export Video',self.render), ('Cancel Work',self.cancel)])
+            ('Review Narration…',self.correct_alignment)])
+        self.video_actions.extend(self.buttons(self.video,[('Preview Export',self.preview_export), ('Export Video',self.render),
+            ('Export to Kdenlive',self.export_to_kdenlive), ('Cancel Work',self.cancel)]))
+        self.video_actions[-2].setToolTip('Export this part with original stills, editable camera keyframes and separate narration. Open the resulting .kdenlive file in Kdenlive.')
         self.video.layout().addWidget(QLabel('Press Play to preview the video. Drag timeline markers to adjust cuts; manual intervals survive rebuilds.'))
         self.video_actions[0].setToolTip('Use every included scene’s selected still and the selected part’s split narration. Automatically aligns audio when needed; first use may download local speech models.')
         self.video_preview = VideoPreview()
@@ -1528,6 +1531,29 @@ class MainWindow(QMainWindow):
                 metadata=FFmpegRenderer(self.production_session.root).render(plan,Path(path),cancel=cancel,progress=lambda stage,seconds:progress(f'Exporting {Path(path).name} · {stage}: {seconds:.1f}s processed of {plan.audio_duration:.1f}s'))
                 path.with_suffix('.mp4.json').write_text(plan.model_dump_json(indent=2),encoding='utf-8'); return metadata
             self.run(job, description=f'Export video: {Path(path).name}')
+        self.guarded(work)
+
+    def export_to_kdenlive(self):
+        def work():
+            self.require_video_part()
+            # Use the same validated plan as video export, including committed
+            # timeline edits and this part's current camera overrides.
+            plan = render_plan(self.production_session, self.production_state)
+            folder = self.production_session.root / VIDEO_OUTPUT_DIR / 'Kdenlive'
+            stem = Path(plan.audio_path).stem
+            directory = folder / stem
+            number = 2
+            while directory.exists():
+                directory = folder / f'{stem} ({number})'
+                number += 1
+
+            def job(cancel, progress):
+                from prose_to_video.storage.kdenlive_export import export_kdenlive
+                return export_kdenlive(plan, directory, cancel=cancel, progress=progress)
+
+            self.run(job, on_result=lambda path: self.message(
+                f'Kdenlive project exported: {path} · Open this file in Kdenlive to edit and render.'),
+                description=f'Export to Kdenlive: {stem}')
         self.guarded(work)
 
     def preview_export(self):

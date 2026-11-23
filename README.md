@@ -133,6 +133,20 @@ Cancel a running audio task before saving, switching projects, or closing.
    the narration filename; repeat exports get numbered filenames to preserve earlier
    videos. **Preview Export** opens this folder to choose a rendered video.
 
+   **Export to Kdenlive** exports the selected part as an editable native Kdenlive
+   project in `Video Out/Kdenlive/<narration name>/`. Open the `.kdenlive` file in
+   Kdenlive (23.04 or newer; validated with 26.08.3) to finish editing and render.
+   Each still is a separate clip with editable Transform keyframes for its saved
+   camera movement, and narration is on its own audio track. The export uses saved
+   display cuts, frame rate, resolution, focal points and motion intensity. Curved
+   movements use additional keyframes to approximate the original path. Crossfades
+   and fades through black use an extra track of outgoing still holds.
+   The folder includes copies of selected images and narration with relative paths;
+   move the entire export folder together. Repeat exports create numbered folders
+   without overwriting earlier work. Missing media, stale narration or invalid cuts
+   stop the export; cancellation removes the incomplete package. Exports are a
+   one-way handoff: subsequent Kdenlive edits stay in that project.
+
 **Camera Movement** appears after Camera Position in Scenes. In Video Production,
 each included scene shows its selected still on the left and a movement dropdown on
 the right. Changes save automatically, support Undo, and do not require regenerating
