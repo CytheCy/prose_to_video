@@ -129,6 +129,19 @@ class ProseViewer(QPlainTextEdit):
             return None
         return positions[wanted[0]], positions[wanted[1]]
 
+    def source_cursor_offset(self) -> int:
+        """Map a caret (including emoji and CRLF) to the unchanged source."""
+        wanted = self.textCursor().position()
+        qt = offset = 0
+        while offset < len(self._source_text) and qt < wanted:
+            if self._source_text.startswith('\r\n', offset):
+                offset += 2
+                qt += 1
+            else:
+                qt += 2 if ord(self._source_text[offset]) > 0xffff else 1
+                offset += 1
+        return offset
+
     def clear_story(self, message: str | None = None) -> None:
         self._generation += 1
         self._source_text = ""

@@ -9,7 +9,7 @@ from PySide6.QtCore import QThread, Signal, Slot, Qt, QUrl, QSignalBlocker, QSet
 from PySide6.QtGui import QPixmap, QDesktopServices, QAction, QKeySequence, QPainter
 from PySide6.QtWidgets import (QApplication, QMainWindow, QWidget, QTabWidget, QVBoxLayout, QHBoxLayout,
     QPushButton, QLabel, QPlainTextEdit, QListWidget, QListWidgetItem, QFormLayout, QScrollArea, QSplitter,
-    QFileDialog, QInputDialog, QMessageBox, QDialog, QDialogButtonBox, QComboBox, QTableWidget, QTableWidgetItem, QLineEdit, QDoubleSpinBox, QLayout, QFrame)
+    QFileDialog, QInputDialog, QMessageBox, QDialog, QDialogButtonBox, QComboBox, QTableWidget, QTableWidgetItem, QLineEdit, QDoubleSpinBox, QLayout, QFrame, QStackedWidget)
 from prose_to_video.pipeline.stills_workflow import (Workflow, Identity, Interval, load_workflow,
     analyze, dependency, regenerate_prompt, generate_still, store_still, assemble_timeline,
     validate_timeline, render_plan, listed_identities, generate_character_reference, set_world_prompt,
@@ -22,6 +22,8 @@ from prose_to_video.storage.manuscript import ManuscriptStore
 from prose_to_video.models.scene import Scene, source_hash
 from prose_to_video.models.camera_movement import CAMERA_MOVEMENT_IDS, CAMERA_RENDER_FIELDS
 from prose_to_video.gui.prose_viewer import ProseViewer
+from prose_to_video.gui.scene_division_editor import SceneDivisionEditor
+from prose_to_video.pipeline.scene_division import initial_division, split_division, merge_division
 from prose_to_video.gui.podcast_panel import PodcastPanel
 from prose_to_video.gui.create_project_dialog import CreateProjectDialog
 from prose_to_video.gui.audio_player import AudioPlayer
@@ -125,6 +127,8 @@ class MainWindow(QMainWindow):
         self.selected_story_parts = QListWidget()
         self.selected_story_parts.setMaximumHeight(180)
         start_controls.layout().addWidget(self.selected_story_parts)
+        self.divide_scenes_button, = self.buttons(start_controls, [
+            ('Divide Scenes', self.divide_scenes)], vertical=True)
         self.analyze_story_button, _ = self.buttons(start_controls, [
             ('Analyze Story', self.analyze),
             ('Stop Analyzing', self.cancel)], vertical=True)
@@ -139,7 +143,14 @@ class MainWindow(QMainWindow):
         start_controls.layout().addWidget(self.delete_world_building_button)
         start_controls.layout().addStretch()
         start_split.addWidget(start_controls)
-        self.source_view = ProseViewer(); start_split.addWidget(self.source_view)
+        self.source_stack = QStackedWidget()
+        self.source_view = ProseViewer(); self.source_stack.addWidget(self.source_view)
+        self.division_editor = SceneDivisionEditor()
+        self.source_stack.addWidget(self.division_editor)
+        start_split.addWidget(self.source_stack)
+        self.selected_story_parts.currentItemChanged.connect(self.update_division_view)
+        self.division_editor.split_requested.connect(self.split_scene_block)
+        self.division_editor.merge_requested.connect(self.merge_scene_blocks)
         start_split.setStretchFactor(0, 0)
         start_split.setStretchFactor(1, 1)
         self.catalog_lists = {}; self.catalog_edits = {}
@@ -452,6 +463,9 @@ class MainWindow(QMainWindow):
         self.video_parts.setEnabled(False)
         self.story_parts.setEnabled(False)
         self.deselect_all_button.setEnabled(False)
+        self.divide_scenes_button.setEnabled(False)
+        self.division_editor.setEnabled(False)
+        self.selected_story_parts.setEnabled(False)
         self.update_undo_action()
         self.update_world_building_delete_button()
         self.worker.description = description
@@ -485,6 +499,8 @@ class MainWindow(QMainWindow):
         completion_sound()
         self.worker.deleteLater(); self.worker=None
         self.video_parts.setEnabled(True)
+        self.division_editor.setEnabled(True)
+        self.selected_story_parts.setEnabled(True)
         self.update_world_building_delete_button()
         for page in (self.place,self.character,self.scenes_page,self.stills_page): page.setEnabled(True)
         for button in self.video_actions[:-1]: button.setEnabled(True)
@@ -612,11 +628,19 @@ class MainWindow(QMainWindow):
         count = len(selected)
         self.selected_parts_summary.setText(
             f'Selected story parts ({count})' if count else 'No story parts selected. Choose parts on Start.')
-        self.selected_story_parts.clear()
-        for source in selected:
-            item = QListWidgetItem(source.text())
-            item.setToolTip(source.toolTip())
-            self.selected_story_parts.addItem(item)
+        current = self.selected_story_parts.currentItem()
+        current_id = current.data(Qt.UserRole) if current else None
+        with QSignalBlocker(self.selected_story_parts):
+            self.selected_story_parts.clear()
+            for source in selected:
+                item = QListWidgetItem(source.text())
+                item.setData(Qt.UserRole, source.data(Qt.UserRole))
+                item.setToolTip(source.toolTip())
+                self.selected_story_parts.addItem(item)
+                if item.data(Qt.UserRole) == current_id:
+                    self.selected_story_parts.setCurrentItem(item)
+            if selected and self.selected_story_parts.currentRow() < 0:
+                self.selected_story_parts.setCurrentRow(0)
         self.selected_story_parts.setVisible(bool(count))
         self.refresh_video_parts(selected)
         selected_ids = {item.data(Qt.UserRole) for item in selected}
@@ -644,12 +668,78 @@ class MainWindow(QMainWindow):
             self.source_view.show_text(selected_prose)
         elif not selected_ids:
             self.source_view.clear_story('Choose prose parts on Start to analyze them here.')
+        self.update_division_view()
         self.parts_help.setText(
             f'{count} of {self.story_parts.count()} parts checked. Choices save automatically. '
             'Characters and places use the whole story. Scenes and world building use checked parts.'
             if self._parts_sections else 'Import prose to choose which parts to work with first.')
         self.analyze_story_button.setEnabled(bool(count) and self.worker is None)
+        self.divide_scenes_button.setEnabled(bool(count) and self.worker is None)
         self.deselect_all_button.setEnabled(bool(count) and self.worker is None)
+
+    def division_part(self):
+        item = self.selected_story_parts.currentItem()
+        return next((s for s in self._parts_sections
+                     if item and s.identifier == item.data(Qt.UserRole)), None)
+
+    def update_division_view(self, *_):
+        section = self.division_part()
+        division = self.state.scene_divisions.get(section.identifier) if section else None
+        if division:
+            try:
+                from prose_to_video.pipeline.chapter_sources import chapter_source
+                chapter_source(self.session, section, self._parts_text)
+                division.absolute_ranges(self._parts_text, section)
+            except ValueError as exc:
+                self.source_view.clear_story(str(exc))
+            else:
+                self.division_editor.show_division(section.heading or 'Opening prose',
+                    self._parts_text[section.body_start:section.end], division)
+                self.source_stack.setCurrentWidget(self.division_editor)
+                return
+        self.source_stack.setCurrentWidget(self.source_view)
+
+    def divide_scenes(self):
+        def work():
+            self.require()
+            section = self.division_part()
+            if not section:
+                raise ValueError('Choose a story part on Start first.')
+            from prose_to_video.pipeline.chapter_sources import chapter_source
+            chapter_source(self.session, section, self._parts_text)
+            division = self.state.scene_divisions.get(section.identifier)
+            if division:
+                try:
+                    division.absolute_ranges(self._parts_text, section)
+                except ValueError:
+                    division = None
+            if division is None:
+                self.state.scene_divisions[section.identifier] = initial_division(
+                    self._parts_text, section, self.state.scenes)
+                self.state.save(self.session.root)
+            self.update_division_view()
+            self.message('Scene boundaries saved for this part. Merge or split blocks, then Analyze Story.')
+        self.guarded(work)
+
+    def change_scene_blocks(self, change):
+        def work():
+            self.require()
+            section = self.division_part()
+            if not section or section.identifier not in self.state.scene_divisions:
+                raise ValueError('Click Divide Scenes first.')
+            body = self._parts_text[section.body_start:section.end]
+            self.state.scene_divisions[section.identifier] = change(
+                self.state.scene_divisions[section.identifier], body)
+            self.state.save(self.session.root)
+            self.update_division_view()
+            self.message('Scene boundaries saved. Analyze Story will use these blocks.')
+        self.guarded(work)
+
+    def split_scene_block(self, index, offset):
+        self.change_scene_blocks(lambda division, body: split_division(division, body, index, offset))
+
+    def merge_scene_blocks(self, indices):
+        self.change_scene_blocks(lambda division, body: merge_division(division, body, indices))
 
     def deselect_all_story_parts(self):
         if not self.session or self.worker:
@@ -1360,7 +1450,7 @@ class MainWindow(QMainWindow):
             a.update(end=cut,text=s.text[:cut-s.start],final_prompt='',prompt_dependency='')
             b.update(identifier=str(uuid4()),start=cut,text=s.text[cut-s.start:],final_prompt='',prompt_dependency='')
             i=self.state.scenes.index(s); self.state.scenes[i:i+1]=[Scene(**a),Scene(**b)]
-            self.renumber()
+            self.renumber((s.start, s.end))
         self.guarded(work)
 
     def merge_scene(self):
@@ -1374,11 +1464,22 @@ class MainWindow(QMainWindow):
             if a.production_included!=b.production_included:raise ValueError('Cannot merge across manuscript exclusions')
             if any(t.scene_id in {a.identifier,b.identifier} for t in self.state.timeline):raise ValueError('Timeline placements preserved; merge requires a project without these placements')
             data=a.model_dump(); data.update(end=b.end,text=a.text+b.text,final_prompt='',prompt_dependency='',identity_links=list(set(a.identity_links+b.identity_links)))
-            self.state.scenes[i:i+2]=[Scene(**data)]; self.renumber()
+            self.state.scenes[i:i+2]=[Scene(**data)]; self.renumber((a.start, b.end))
         self.guarded(work)
 
-    def renumber(self):
+    def renumber(self, changed_range=None):
         for i,s in enumerate(self.state.scenes,1):s.sequence=i
+        # Later structural edits in Scenes also update that part's saved layout.
+        if changed_range:
+            for section in self._parts_sections:
+                division = self.state.scene_divisions.get(section.identifier)
+                if division and section.body_start <= changed_range[0] < changed_range[1] <= section.end:
+                    ranges = [(s.start-section.body_start, s.end-section.body_start)
+                              for s in self.state.scenes
+                              if section.body_start <= s.start < s.end <= section.end]
+                    updated = division.model_copy(update={'ranges': ranges})
+                    updated.validate_body(self._parts_text[section.body_start:section.end])
+                    self.state.scene_divisions[section.identifier] = updated
         self.state.save(self.session.root); self.refresh()
 
     def still_scene(self):

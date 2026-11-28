@@ -73,7 +73,19 @@ Cancel a running audio task before saving, switching projects, or closing.
    Imports preserve the original files. Re-import the active prose file after editing it to reload its changed text; other duplicate source filenames are rejected.
    Narration audio for Analyze comes from the **Podcast Splitter** exports.
 
-2. **Analyze Story** builds a shared character/place catalog from the entire source story once,
+2. Before analysis, optionally select a part in **Analyze** and click **Divide Scenes**.
+   The prose window shows one block per paragraph initially, or reuses that part's existing
+   analyzed scenes. Click two adjacent blocks and **Merge Selected** to join them.
+   To divide a block, select it, click inside its text to place the cursor, then click
+   **Split at Cursor**. Click a scene heading to select or deselect a block.
+   Boundaries save automatically per part and support **Undo**. Select another part in the
+   list to prepare its layout. Export matching Markdown in **Podcast Splitter** first.
+   **Analyze Story** uses these saved blocks exactly, preparing identities, staging and
+   prompts without choosing new boundaries. Parts without saved blocks use the scene
+   detection setting. Revising a layout rebuilds only scenes whose boundaries changed;
+   completed scenes, images and timeline placements in other parts are preserved.
+
+   **Analyze Story** builds a shared character/place catalog from the entire source story once,
    tracking appearances across parts. Switching checked parts reuses that catalog and its
    reference images. Scene analysis reads only the parts checked on **Start**, using their matching
    `.md` exports in the project’s `output/chapters/` folder. Export these parts in

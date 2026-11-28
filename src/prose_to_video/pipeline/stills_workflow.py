@@ -26,6 +26,7 @@ from prose_to_video.pipeline.character_detection import PRONOUNS
 from prose_to_video.pipeline.character_appearance import (
     CharacterAppearance, APPEARANCE_INSTRUCTIONS, grounded_appearances, age_version_groups)
 from prose_to_video.pipeline.scene_detection import _scene_prose
+from prose_to_video.pipeline.scene_division import SceneDivision
 from prose_to_video.pipeline.reference_composition import (
     CHARACTER_REFERENCE_PEOPLE_ONLY, CHARACTER_REFERENCE_SUBJECTS)
 from prose_to_video.utils.prose import read_prose
@@ -99,6 +100,7 @@ class Workflow(Record):
     density: Literal['Low', 'Medium', 'High'] = 'Medium'
     scene_detection: Literal['ai', 'paragraph'] = 'ai'
     analysis_scene_detection: Literal['ai', 'paragraph'] = 'ai'
+    scene_divisions: dict[str, SceneDivision] = Field(default_factory=dict)
     image_settings: StillImageSettings = Field(default_factory=StillImageSettings)
     render_settings: RenderSettings = Field(default_factory=RenderSettings)
     catalog_hash: str = ''
@@ -590,6 +592,9 @@ def analyze(session, state, provider, settings, cancel=None, progress=lambda *_:
     inclusion = source_hash("chapter-sources-v2" + inclusion_fingerprint(sections))
     from prose_to_video.pipeline.chapter_sources import analysis_source
     analysis_text = analysis_source(session, sections, text)
+    manual_ranges = [span for section in sections
+                     if section.included and section.identifier in state.scene_divisions
+                     for span in state.scene_divisions[section.identifier].absolute_ranges(text, section)]
     heading_ranges = [(s.heading_start, s.heading_end) for s in sections
                       if s.heading_start is not None]
     if not _scene_prose(text, 0, len(text), heading_ranges):
@@ -800,6 +805,24 @@ Do not invent events or relationships. Use existing IDs for existing identities.
         state.timeline_audio_hash = ''
         state.analysis_scene_detection = state.scene_detection
         state.save(session.root)
+    # Apply changed boundaries only to their own selected parts. Matching scenes
+    # keep their IDs, edits, still selections and timeline placements.
+    manual_parts = [s for s in sections if s.included and s.identifier in state.scene_divisions]
+    removed = {s.identifier for s in state.scenes
+               if any(p.body_start < s.end and s.start < p.end for p in manual_parts)
+               and (s.start, s.end) not in manual_ranges}
+    if removed:
+        state.scenes = [s for s in state.scenes if s.identifier not in removed]
+        state.selected = {k: v for k, v in state.selected.items() if k not in removed}
+        state.timeline = [i for i in state.timeline if i.scene_id not in removed]
+        state.scene_world_prompts = {k: v for k, v in state.scene_world_prompts.items() if k not in removed}
+        state.analysis_plan = []
+        for number, scene in enumerate(state.scenes, 1):
+            scene.sequence = number
+        state.save(session.root)
+    if manual_ranges and any(span not in [(a, b) for a, b, _ in state.analysis_plan]
+                             for span in manual_ranges):
+        state.analysis_plan = []
     if state.scenes:
         try:
             validate_partition(text, state.scenes)
@@ -827,9 +850,15 @@ Do not invent events or relationships. Use existing IDs for existing identities.
             pass  # An interrupted analysis resumes its frozen plan below.
     # Exclusions are boundaries; never let a visual beat cross included/excluded material.
     cuts = sorted({0, len(text), *(s.body_start for s in sections), *(s.end for s in sections),
-                   *(s.start for s in state.scenes), *(s.end for s in state.scenes)})
+                   *(s.start for s in state.scenes), *(s.end for s in state.scenes),
+                   *(a for a, _ in manual_ranges), *(b for _, b in manual_ranges)})
+    fixed = [(s.start, s.end, s.production_included) for s in state.scenes]
+    fixed.extend((a, b, True) for a, b in manual_ranges
+                 if not any(s.start == a and s.end == b for s in state.scenes))
     blocks = []
     for lo, hi in zip(cuts, cuts[1:]):
+        if any(a <= lo and hi <= b for a, b, _ in fixed):
+            continue
         included = any(s.included and s.body_start <= lo < s.end for s in sections)
         local = [(max(a, lo), min(b, hi)) for a,b in spans if a < hi and b > lo]
         current, size = [], 0
@@ -838,13 +867,15 @@ Do not invent events or relationships. Use existing IDs for existing identities.
                 blocks.append((included, current)); current, size = [], 0
             current.append((a,b)); size += b-a
         if current: blocks.append((included, current))
-    planned = []
+    planned = list(fixed)
     if state.scene_detection == 'paragraph' and not state.analysis_plan:
         progress('Planning one scene per paragraph · Finding paragraph boundaries and honoring excluded prose')
         # Honor manuscript exclusions without letting a scene cross their boundaries.
         for start, end in paragraph_spans(text):
             boundaries = [start, *(cut for cut in cuts if start < cut < end), end]
             for lo, hi in zip(boundaries, boundaries[1:]):
+                if any(a <= lo and hi <= b for a, b, _ in fixed):
+                    continue
                 included = any(s.included and s.body_start <= lo < s.end for s in sections)
                 planned.append((lo, hi, included))
     for number, (included, block) in enumerate(
@@ -872,6 +903,7 @@ Do not invent events or relationships. Use existing IDs for existing identities.
         else: planned.append((block[0][0], block[-1][1], False))
     if state.analysis_plan:
         planned = state.analysis_plan
+    planned.sort(key=lambda span: span[0])
     planned = [(start, end, planned[index][2]) for index, start, end in prose_ranges(
         text, [(a, b) for a, b, _ in planned], heading_ranges)]
     state.analysis_plan = planned; state.save(session.root)
