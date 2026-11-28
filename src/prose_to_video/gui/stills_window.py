@@ -963,7 +963,8 @@ class MainWindow(QMainWindow):
             form.addRow(QLabel(f'{scene.sequence}. {scene.title}'))
             movement = CameraMovementComboBox(); movement.addItems(CAMERA_MOVEMENT_IDS)
             movement.setCurrentText(scene.camera_movement)
-            movement.setToolTip('Directions describe camera travel. Moving shots fill the frame and crop safely.')
+            movement.setToolTip('Directions describe camera travel. Moving shots fill the frame and crop safely. '
+                                'Every third consecutive static hold becomes a slow drift.')
             movement.setEnabled(self.production_session is not None and not self.worker)
             form.addRow('Camera Movement', movement)
             focal = QWidget(); focal_row = QHBoxLayout(focal); focal_row.setContentsMargins(0, 0, 0, 0)
