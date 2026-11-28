@@ -61,6 +61,7 @@ class SceneBlock(ProseViewer):
 class SceneDivisionEditor(QWidget):
     split_requested = Signal(int, int)
     merge_requested = Signal(object)
+    active_block_changed = Signal(object)
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -87,6 +88,7 @@ class SceneDivisionEditor(QWidget):
         self.scroll.setWidgetResizable(True)
         layout.addWidget(self.scroll)
         self.selected = set()
+        self.active_index = None
         self.blocks = []
         self.update_selection()
 
@@ -94,6 +96,8 @@ class SceneDivisionEditor(QWidget):
         self.title.setText(f'{title} · {len(division.ranges)} scenes')
         self.title.setTextFormat(Qt.PlainText)
         self.selected = set()
+        self.active_index = None
+        self.active_block_changed.emit(None)
         self.blocks = []
         container = QWidget()
         layout = QVBoxLayout(container)
@@ -120,6 +124,8 @@ class SceneDivisionEditor(QWidget):
             self.update_selection()
         else:
             self.select(index, True)
+        self.active_index = index if index in self.selected else None
+        self.active_block_changed.emit(self.active_index)
 
     def select(self, index, selected):
         if selected:

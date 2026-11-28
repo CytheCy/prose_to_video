@@ -279,6 +279,22 @@ assert editor.blocks[0].isReadOnly()
 assert [button.text() for button in editor.findChildren(QPushButton)] == ['Merge Selected', 'Split at Cursor']
 assert all(block.verticalScrollBar().maximum() == 0 for block in editor.blocks)
 first_id = window.division_part().identifier
+assert not window.pre_analysis_notes.isEnabled()
+editor.click_block(0, Qt.NoModifier)
+assert window.pre_analysis_notes.isEnabled() and window.pre_analysis_notes.toPlainText() == ''
+window.pre_analysis_notes.setPlainText('Location: 70s radio studio\nStill type: Split')
+editor.click_block(1, Qt.NoModifier)
+assert window.pre_analysis_notes.toPlainText() == ''
+window.pre_analysis_notes.setPlainText('Lighting: blue')
+editor.click_block(0, Qt.NoModifier)
+assert window.pre_analysis_notes.toPlainText().startswith('Location: 70s radio studio')
+assert load_workflow(session).scene_divisions[first_id].notes_for(1) == 'Lighting: blue'
+window.pre_analysis_notes.clear()
+editor.click_block(1, Qt.NoModifier)
+window.pre_analysis_notes.clear()
+editor.click_block(1, Qt.ControlModifier)
+editor.click_block(0, Qt.ControlModifier)
+assert not editor.selected and not window.pre_analysis_notes.isEnabled()
 
 # Plain clicks select both blocks; only adjacent pairs can merge.
 QTest.mouseClick(editor.blocks[0].viewport(), Qt.LeftButton)

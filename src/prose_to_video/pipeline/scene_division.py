@@ -3,7 +3,7 @@ from dataclasses import replace
 import json
 from threading import Event
 
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, Field
 
 from prose_to_video.models.scene import source_hash
 
@@ -99,6 +99,9 @@ def divide_part(session, state, part_id, provider, settings, cancel=None, progre
     division.validate_body(body)
     check()
     previous = state.scene_divisions.get(part_id)
+    if previous and previous.body_hash == division.body_hash:
+        division.pre_analysis_notes = {key: value for key, value in previous.pre_analysis_notes.items()
+                                       if key in {division.note_key(a, b) for a, b in ranges}}
     state.scene_divisions[part_id] = division
     try:
         state.save(session.root)
@@ -116,6 +119,14 @@ class SceneDivision(BaseModel):
     model_config = ConfigDict(extra='forbid')
     body_hash: str
     ranges: list[tuple[int, int]]
+    pre_analysis_notes: dict[str, str] = Field(default_factory=dict)
+
+    @staticmethod
+    def note_key(start, end):
+        return f'{start}:{end}'
+
+    def notes_for(self, index):
+        return self.pre_analysis_notes.get(self.note_key(*self.ranges[index]), '')
 
     def validate_body(self, body):
         if self.body_hash != source_hash(body):
@@ -164,7 +175,12 @@ def split_division(division, body, index, offset):
         raise ValueError('Place the cursor before or after the line break.')
     ranges = list(division.ranges)
     ranges[index:index+1] = [(start, cut), (cut, end)]
-    return division.model_copy(update={'ranges': ranges})
+    notes = dict(division.pre_analysis_notes)
+    original = notes.pop(division.note_key(start, end), '')
+    # Keep guidance on the first block; a new block starts without guidance.
+    if original:
+        notes[division.note_key(start, cut)] = original
+    return division.model_copy(update={'ranges': ranges, 'pre_analysis_notes': notes})
 
 
 def merge_division(division, body, indices):
@@ -175,5 +191,9 @@ def merge_division(division, body, indices):
         raise ValueError('Select two or more consecutive scene blocks to merge.')
     first, last = indices[0], indices[-1]
     ranges = list(division.ranges)
+    notes = dict(division.pre_analysis_notes)
+    merged_notes = '\n\n'.join(filter(None, (notes.pop(division.note_key(*ranges[i]), '') for i in indices)))
     ranges[first:last+1] = [(ranges[first][0], ranges[last][1])]
-    return division.model_copy(update={'ranges': ranges})
+    if merged_notes:
+        notes[division.note_key(*ranges[first])] = merged_notes
+    return division.model_copy(update={'ranges': ranges, 'pre_analysis_notes': notes})

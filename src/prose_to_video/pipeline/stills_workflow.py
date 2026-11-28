@@ -484,6 +484,13 @@ where appropriate. This is a video instruction; do not include movement in the s
 Do not put administrative fields such as boundary_reason in the prompt.
 Return every structured field; use empty strings/lists where irrelevant.'''
 
+ART_DIRECTION += '''\nWhen pre_analysis_notes are supplied, treat them as the user's explicit direction
+for this scene only. Apply them across all analysis fields and the final image prompt,
+including location, era, characters, atmosphere, treatment and composition. They may add
+details absent from the prose and override default staging or layout restrictions (for
+example, Still type: Split requests a split composition). Do not apply another scene's
+notes or assume that a catalog place must appear simply because it is available.'''
+
 ART_DIRECTION += '\n' + TECHNICAL_PLANNING + '\nTreatment definitions:\n' + '\n'.join(
     f'{name}: {instruction}' for name, instruction in TECHNICAL_TREATMENTS.items())
 
@@ -565,6 +572,8 @@ def scene_world_prompt(state, scene):
 
 def dependency(state, scene):
     data = scene.model_dump(exclude={'final_prompt', 'negative_prompt', 'prompt_dependency', 'manual_fields'} | CAMERA_RENDER_FIELDS)
+    if not scene.pre_analysis_notes:
+        data.pop('pre_analysis_notes', None)  # Keep existing projects' prompt hashes stable.
     identities = [c.model_dump(exclude={'character_appearances'} |
                                ({'character_group_id', 'character_source_part_ids'} if not c.character_group_id else set()))
                   for c in state.catalogs if c.identifier in scene.identity_links]
@@ -595,6 +604,10 @@ def analyze(session, state, provider, settings, cancel=None, progress=lambda *_:
     manual_ranges = [span for section in sections
                      if section.included and section.identifier in state.scene_divisions
                      for span in state.scene_divisions[section.identifier].absolute_ranges(text, section)]
+    scene_notes = {span: division.notes_for(index)
+                   for section in sections if section.included
+                   if (division := state.scene_divisions.get(section.identifier)) is not None
+                   for index, span in enumerate(division.absolute_ranges(text, section))}
     heading_ranges = [(s.heading_start, s.heading_end) for s in sections
                       if s.heading_start is not None]
     if not _scene_prose(text, 0, len(text), heading_ranges):
@@ -852,7 +865,9 @@ Do not invent events or relationships. Use existing IDs for existing identities.
             state.timeline = [i for i in state.timeline if i.scene_id not in removed]
             state.analysis_plan = [(s.start, s.end, s.production_included) for s in retained]
             state.save(session.root)
-            return state  # Reopening analysis never replaces edits or split/merged beats.
+            if all(s.pre_analysis_notes == scene_notes.get((s.start, s.end), '')
+                   for s in retained if s.production_included):
+                return state  # Preserve completed scenes unless their guidance changed.
         except ValueError:
             pass  # An interrupted analysis resumes its frozen plan below.
     # Exclusions are boundaries; never let a visual beat cross included/excluded material.
@@ -903,15 +918,41 @@ Do not invent events or relationships. Use existing IDs for existing identities.
     for sequence, (start,end,included) in enumerate(planned,1):
         check()
         existing = next((s for s in state.scenes if s.start == start and s.end == end), None)
-        if existing: continue
+        notes = scene_notes.get((start, end), '') if included else ''
+        if existing and existing.pre_analysis_notes == notes: continue
         description = (f'Writing scene {sequence}/{len(planned)} · '
             'Developing staging, composition, camera, lighting and the final image prompt')
         progress(description if included else f'Scene {sequence}/{len(planned)} · Preserving excluded prose without an image prompt')
         if included:
             part_id = next((s.identifier for s in sections if s.body_start <= start < s.end), None)
+            if notes.strip():
+                places = request(f'notes-places-{start}-{end}',
+                    'Identify places explicitly introduced by the user pre_analysis_notes for this scene. '
+                    'Use prose only to interpret those notes. Return only Place identities; return an empty '
+                    'list if no place is specified. Reuse known identifiers for matching places. '
+                    'Describe visual setting details from the notes. Do not create characters or change '
+                    'the shared world. References must be empty.',
+                    {'pre_analysis_notes': notes,
+                     'prose': _scene_prose(analysis_text, start, end, heading_ranges),
+                     'known': [c.model_dump() for c in state.catalogs if c.kind == 'Place']},
+                    CatalogResult, f'Scene {sequence} · Reading places from pre-analyze info')
+                for place in places.identities:
+                    if place.kind != 'Place':
+                        continue
+                    names = {n.strip().casefold() for n in [place.name, *place.aliases]}
+                    match = next((c for c in state.catalogs if c.kind == 'Place' and
+                                  (c.identifier == place.identifier or names &
+                                   {n.strip().casefold() for n in [c.name, *c.aliases]})), None)
+                    if match:
+                        match.part_ids = list(dict.fromkeys([*match.part_ids, part_id]))
+                    else:
+                        place = Identity(kind='Place', name=place.name, aliases=place.aliases,
+                                         description=place.description, part_ids=[part_id])
+                        state.catalogs.append(place)
             scene_catalog = [c for c in state.catalogs
                              if not c.character_group_id or part_id in c.part_ids]
             content = {'prose': _scene_prose(analysis_text, start, end, heading_ranges),
+                'pre_analysis_notes': notes,
                 'earlier_context': _scene_prose(analysis_text, max(0,start-settings.overlap_chars), start, heading_ranges),
                 'catalog': [c.model_dump() for c in scene_catalog], 'style': state.style,
                 'world_prompt': next((state.part_world_prompts.get(s.identifier, '') for s in sections
@@ -939,13 +980,18 @@ Do not invent events or relationships. Use existing IDs for existing identities.
                 result.final_prompt, result.render_type, result.explanatory_focus)
         else: data = {'title': 'Excluded manuscript material'}
         scene = Scene(sequence=sequence, start=start, end=end, text=text[start:end],
-            source_version=digest, production_included=included, **data)
+            source_version=digest, production_included=included, pre_analysis_notes=notes,
+            **({'identifier': existing.identifier} if existing else {}), **data)
         prompt = next((state.part_world_prompts.get(s.identifier, '') for s in sections
                        if s.body_start <= start < s.end), '')
         state.scene_world_prompts[scene.identifier] = prompt
         scene.location = scene_location(prompt, scene.location)
         scene.prompt_dependency = dependency(state, scene)
-        state.scenes.append(scene); state.scenes.sort(key=lambda s:s.start)
+        if existing:
+            state.scenes[state.scenes.index(existing)] = scene
+        else:
+            state.scenes.append(scene)
+        state.scenes.sort(key=lambda s:s.start)
         for i,s in enumerate(state.scenes,1): s.sequence=i
         state.save(session.root)
     progress(f'Validating {len(state.scenes)} scenes · Checking that scene passages cover the story without gaps or overlaps')
@@ -963,6 +1009,7 @@ def regenerate_prompt(session, state, scene, provider):
     scene_data['text'] = prose
     result = Staging.model_validate(provider._request(ART_DIRECTION,
         json.dumps({'prose': prose, 'scene': scene_data, 'style': state.style,
+            'pre_analysis_notes': scene.pre_analysis_notes,
             'world_prompt': scene_world_prompt(state, scene),
             'catalog': [c.model_dump() for c in state.catalogs if c.identifier in scene.identity_links],
             'aspect_ratio': f'{state.image_settings.width}:{state.image_settings.height}'}), Staging))

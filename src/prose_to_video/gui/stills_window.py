@@ -129,6 +129,17 @@ class MainWindow(QMainWindow):
         start_controls.layout().addWidget(self.selected_story_parts)
         self.divide_scenes_button, = self.buttons(start_controls, [
             ('Divide Scenes', self.divide_scenes)], vertical=True)
+        self.pre_analysis_label = QLabel('Pre-analyze info · Select a scene block')
+        start_controls.layout().addWidget(self.pre_analysis_label)
+        self.pre_analysis_notes = QPlainTextEdit()
+        self.pre_analysis_notes.setPlaceholderText('Pre-analyze scene note.')
+        self.pre_analysis_notes.setToolTip(
+            'Guidance for the clicked scene only: places, characters, composition, still type, '
+            'or any other analysis and image prompt details. Saves automatically.')
+        self.pre_analysis_notes.setMaximumHeight(160)
+        self.pre_analysis_notes.setEnabled(False)
+        self.pre_analysis_notes.textChanged.connect(self.pre_analysis_edited)
+        start_controls.layout().addWidget(self.pre_analysis_notes)
         self.analyze_story_button, _ = self.buttons(start_controls, [
             ('Analyze Story', self.analyze),
             ('Stop Analyzing', self.cancel)], vertical=True)
@@ -151,6 +162,7 @@ class MainWindow(QMainWindow):
         self.selected_story_parts.currentItemChanged.connect(self.update_division_view)
         self.division_editor.split_requested.connect(self.split_scene_block)
         self.division_editor.merge_requested.connect(self.merge_scene_blocks)
+        self.division_editor.active_block_changed.connect(self.show_pre_analysis_notes)
         start_split.setStretchFactor(0, 0)
         start_split.setStretchFactor(1, 1)
         self.catalog_lists = {}; self.catalog_edits = {}
@@ -224,7 +236,7 @@ class MainWindow(QMainWindow):
         self.prose = ProseViewer(); split.addWidget(self.prose)
         self.prose.loaded.connect(self.show_scene)
         detail = QWidget(); form = QFormLayout(detail); self.fields = {}
-        excluded = {'identifier','sequence','start','end','text','source_version','production_included','prompt_dependency','manual_fields'}
+        excluded = {'identifier','sequence','start','end','text','source_version','production_included','prompt_dependency','manual_fields','pre_analysis_notes'}
         self.list_fields = {'characters','narrative_formats','important_objects','actions','dialogue_participants','identity_links'}
         for name in Scene.model_fields:
             if name in excluded: continue
@@ -465,6 +477,7 @@ class MainWindow(QMainWindow):
         self.deselect_all_button.setEnabled(False)
         self.divide_scenes_button.setEnabled(False)
         self.division_editor.setEnabled(False)
+        self.pre_analysis_notes.setEnabled(False)
         self.selected_story_parts.setEnabled(False)
         self.update_undo_action()
         self.update_world_building_delete_button()
@@ -687,6 +700,7 @@ class MainWindow(QMainWindow):
                      if item and s.identifier == item.data(Qt.UserRole)), None)
 
     def update_division_view(self, *_):
+        self.show_pre_analysis_notes(None)
         section = self.division_part()
         division = self.state.scene_divisions.get(section.identifier) if section else None
         if division:
@@ -702,6 +716,41 @@ class MainWindow(QMainWindow):
                 self.source_stack.setCurrentWidget(self.division_editor)
                 return
         self.source_stack.setCurrentWidget(self.source_view)
+
+    def show_pre_analysis_notes(self, index):
+        section = self.division_part()
+        division = self.state.scene_divisions.get(section.identifier) if section else None
+        valid = division is not None and index is not None and 0 <= index < len(division.ranges)
+        self._pre_analysis_target = (section.identifier, index) if valid else None
+        with QSignalBlocker(self.pre_analysis_notes):
+            self.pre_analysis_notes.setPlainText(division.notes_for(index) if valid else '')
+        self.pre_analysis_label.setText(
+            f'Pre-analyze info · Scene {index + 1}' if valid else 'Pre-analyze info · Select a scene block')
+        self.pre_analysis_notes.setEnabled(valid and self.session is not None and self.worker is None)
+
+    def pre_analysis_edited(self):
+        target = getattr(self, '_pre_analysis_target', None)
+        if not target or not self.session or self.worker:
+            return
+        part_id, index = target
+        division = self.state.scene_divisions[part_id]
+        key = division.note_key(*division.ranges[index])
+        value = self.pre_analysis_notes.toPlainText()
+        if division.pre_analysis_notes.get(key, '') == value:
+            return
+        before = self.edit_snapshot()
+        previous = dict(division.pre_analysis_notes)
+        if value:
+            division.pre_analysis_notes[key] = value
+        else:
+            division.pre_analysis_notes.pop(key, None)
+        try:
+            self.state.save(self.session.root)
+        except OSError as exc:
+            division.pre_analysis_notes = previous
+            QMessageBox.warning(self, 'Could not save pre-analyze info', str(exc))
+            return
+        self.record_edit(before, group=('pre_analysis_notes', part_id, index))
 
     def divide_scenes(self):
         def work():
@@ -1455,7 +1504,7 @@ class MainWindow(QMainWindow):
             if any(t.scene_id==s.identifier for t in self.state.timeline):raise ValueError('Preserve/export timeline edits before restructuring this scene in a new project')
             cut=span[0]; a=s.model_dump(); b=s.model_dump()
             a.update(end=cut,text=s.text[:cut-s.start],final_prompt='',prompt_dependency='')
-            b.update(identifier=str(uuid4()),start=cut,text=s.text[cut-s.start:],final_prompt='',prompt_dependency='')
+            b.update(identifier=str(uuid4()),start=cut,text=s.text[cut-s.start:],final_prompt='',prompt_dependency='',pre_analysis_notes='')
             i=self.state.scenes.index(s); self.state.scenes[i:i+1]=[Scene(**a),Scene(**b)]
             self.renumber((s.start, s.end))
         self.guarded(work)
@@ -1471,6 +1520,7 @@ class MainWindow(QMainWindow):
             if a.production_included!=b.production_included:raise ValueError('Cannot merge across manuscript exclusions')
             if any(t.scene_id in {a.identifier,b.identifier} for t in self.state.timeline):raise ValueError('Timeline placements preserved; merge requires a project without these placements')
             data=a.model_dump(); data.update(end=b.end,text=a.text+b.text,final_prompt='',prompt_dependency='',identity_links=list(set(a.identity_links+b.identity_links)))
+            data['pre_analysis_notes'] = '\n\n'.join(filter(None, [a.pre_analysis_notes, b.pre_analysis_notes]))
             self.state.scenes[i:i+2]=[Scene(**data)]; self.renumber((a.start, b.end))
         self.guarded(work)
 
@@ -1484,7 +1534,14 @@ class MainWindow(QMainWindow):
                     ranges = [(s.start-section.body_start, s.end-section.body_start)
                               for s in self.state.scenes
                               if section.body_start <= s.start < s.end <= section.end]
-                    updated = division.model_copy(update={'ranges': ranges})
+                    notes = {}
+                    for start, end in ranges:
+                        value = '\n\n'.join(filter(None, (division.notes_for(i)
+                            for i, (old_start, _) in enumerate(division.ranges)
+                            if start <= old_start < end)))
+                        if value:
+                            notes[division.note_key(start, end)] = value
+                    updated = division.model_copy(update={'ranges': ranges, 'pre_analysis_notes': notes})
                     updated.validate_body(self._parts_text[section.body_start:section.end])
                     self.state.scene_divisions[section.identifier] = updated
         self.state.save(self.session.root); self.refresh()

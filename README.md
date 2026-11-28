@@ -84,6 +84,12 @@ Cancel a running audio task before saving, switching projects, or closing.
    **Split at Cursor**. Click a selected block to focus it, or Ctrl-click to deselect it.
    Boundaries save automatically per part and support **Undo**. Select another part in the
    list to prepare its layout. Export matching Markdown in **Podcast Splitter** first.
+   Click a prose block to enter **Pre-analyze info** below **Divide Scenes**. Notes start
+   empty for each block and save automatically. They guide only that scene's analysis
+   and TTI prompt, including added locations, era, characters, or composition (for example,
+   `Location: 70s radio studio` and `Still type: Split`). Analyze Story applies edited or
+   cleared notes again to that scene. Splitting keeps notes on the first block and starts
+   the new block empty; merging combines the selected blocks' notes.
    **Analyze Story** uses these saved blocks exactly, preparing identities, staging and
    prompts without choosing new boundaries. Divide each selected part before analyzing.
    Revising a layout rebuilds only scenes whose boundaries changed;

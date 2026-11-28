@@ -30,6 +30,7 @@ class Scene(BaseModel):
     viewpoint_category: str = "direct"
     production_included: bool = True
     summary: str = ""
+    pre_analysis_notes: str = ""
     visual_description: str = ""
     render_type: Literal["cinematic", "concept_map", "blueprint", "cad_visualization", "product_showcase"] = "cinematic"
     explanatory_focus: str = ""
