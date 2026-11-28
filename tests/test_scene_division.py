@@ -27,6 +27,29 @@ class SentenceBeatsAI(FakeAI):
         return super()._request(instructions, content, schema)
 
 
+@pytest.mark.parametrize('newline', ['\n', '\r\n', '\r'])
+def test_divide_single_line_paragraphs(tmp_path, newline):
+    body = newline.join(['Mira waits.', 'She turns.', 'She leaves.']) + newline
+    session = session_with_text(tmp_path, body)
+    section = ManuscriptStore(session.database).sections(body)[0]
+    state = Workflow(scene_detection='paragraph')
+    division = divide_part(session, state, section.identifier, None, AISettings())
+    assert [body[a:b].strip() for a, b in division.ranges] == ['Mira waits.', 'She turns.', 'She leaves.']
+    assert ''.join(body[a:b] for a, b in division.ranges) == body
+
+
+def test_talk_radio_manuscript_divides_into_prose_lines(tmp_path):
+    from prose_to_video.pipeline.manuscript import parse_manuscript
+    text = (Path(__file__).parent / 'fixtures' / '001_40_Marvin.md').read_text()
+    section = next(s for s in parse_manuscript(text) if 'Talk Radio' in s.heading)
+    body = text[section.body_start:section.end]
+    session = session_with_text(tmp_path, body)
+    section = ManuscriptStore(session.database).sections(body)[0]
+    division = divide_part(session, Workflow(scene_detection='paragraph'), section.identifier, None, AISettings())
+    assert len(division.ranges) == len([line for line in body.splitlines() if line.strip()])
+    assert len(division.ranges) > 20
+
+
 @pytest.mark.parametrize('mode, expected', [
     ('ai', ['Mira 😀 waits.', 'She turns.', 'She leaves.']),
     ('paragraph', ['Mira 😀 waits. She turns.', 'She leaves.']),
@@ -230,7 +253,7 @@ import sys
 from pathlib import Path
 from PySide6.QtCore import Qt
 from PySide6.QtTest import QTest
-from PySide6.QtWidgets import QApplication, QMessageBox
+from PySide6.QtWidgets import QApplication, QMessageBox, QPushButton
 from prose_to_video.gui.main_window import MainWindow
 from prose_to_video.models.scene import Scene, source_hash
 from prose_to_video.pipeline.stills_workflow import load_workflow
@@ -253,15 +276,33 @@ assert window.source_stack.currentWidget() is editor
 assert not window.state.scenes  # Paragraph division requires no story analysis.
 assert len(editor.blocks) == 3
 assert editor.blocks[0].isReadOnly()
+assert [button.text() for button in editor.findChildren(QPushButton)] == ['Merge Selected', 'Split at Cursor']
+assert all(block.verticalScrollBar().maximum() == 0 for block in editor.blocks)
 first_id = window.division_part().identifier
 
 # Plain clicks select both blocks; only adjacent pairs can merge.
 QTest.mouseClick(editor.blocks[0].viewport(), Qt.LeftButton)
 QTest.mouseClick(editor.blocks[2].viewport(), Qt.LeftButton)
 assert editor.selected == {0, 2} and not editor.merge_button.isEnabled()
-editor.headings[2].click()
+QTest.mouseClick(editor.blocks[2].viewport(), Qt.LeftButton, Qt.ControlModifier)
 QTest.mouseClick(editor.blocks[1].viewport(), Qt.LeftButton)
 assert editor.selected == {0, 1} and editor.merge_button.isEnabled()
+# Clicking selected prose focuses one block for cursor splitting.
+QTest.mouseClick(editor.blocks[0].viewport(), Qt.LeftButton)
+assert editor.selected == {0}
+QTest.mouseClick(editor.blocks[1].viewport(), Qt.LeftButton)
+QTest.mouseClick(editor.blocks[2].viewport(), Qt.LeftButton)
+assert editor.selected == {0, 1, 2} and editor.merge_button.isEnabled()
+original_prose = ''.join(block._source_text for block in editor.blocks)
+editor.merge_button.click()
+app.processEvents()
+assert len(editor.blocks) == 1
+assert editor.blocks[0]._source_text == original_prose
+window.undo()
+app.processEvents()
+assert len(editor.blocks) == 3
+QTest.mouseClick(editor.blocks[0].viewport(), Qt.LeftButton)
+QTest.mouseClick(editor.blocks[1].viewport(), Qt.LeftButton)
 editor.merge_button.click()
 app.processEvents()
 assert len(editor.blocks) == 2

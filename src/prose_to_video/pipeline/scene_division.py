@@ -135,7 +135,21 @@ class SceneDivision(BaseModel):
 
 def paragraph_division(body):
     from prose_to_video.pipeline.stills_workflow import paragraph_spans
-    division = SceneDivision(body_hash=source_hash(body), ranges=paragraph_spans(body))
+    ranges = paragraph_spans(body)
+    # Manuscripts also use one source line per paragraph, without blank lines.
+    # Prefer explicit blank-line paragraphs when present so wrapped paragraphs
+    # keep their lines together. Otherwise honor the manuscript's line breaks.
+    if len(ranges) == 1:
+        starts = []
+        offset = 0
+        for line in body.splitlines(keepends=True):
+            if line.strip():
+                starts.append(offset)
+            offset += len(line)
+        if len(starts) > 1:
+            cuts = [0, *starts[1:], len(body)]
+            ranges = list(zip(cuts, cuts[1:]))
+    division = SceneDivision(body_hash=source_hash(body), ranges=ranges)
     division.validate_body(body)
     return division
 
@@ -156,9 +170,10 @@ def split_division(division, body, index, offset):
 def merge_division(division, body, indices):
     division.validate_body(body)
     indices = sorted(indices)
-    if len(indices) != 2 or indices[1] != indices[0] + 1:
-        raise ValueError('Select exactly two adjacent scene blocks to merge.')
-    first, last = indices
+    if (len(indices) < 2 or indices != list(range(indices[0], indices[-1] + 1))
+            or indices[0] < 0 or indices[-1] >= len(division.ranges)):
+        raise ValueError('Select two or more consecutive scene blocks to merge.')
+    first, last = indices[0], indices[-1]
     ranges = list(division.ranges)
     ranges[first:last+1] = [(ranges[first][0], ranges[last][1])]
     return division.model_copy(update={'ranges': ranges})

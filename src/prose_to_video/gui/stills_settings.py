@@ -64,8 +64,9 @@ class StillsSettingsWindow(QDialog):
         pre_layout.addRow('Scene detection', self.scene_detection)
         pre_layout.addRow('Project visual style', self.style)
         pre_layout.addRow('Image density', self.density)
-        note = QLabel('Scene Per Paragraph uses blank lines as paragraph boundaries; wrapped lines stay '
-                      'together. AI still prepares identities and image prompts. Image density applies to '
+        note = QLabel('Scene Per Paragraph uses blank lines as paragraph boundaries. When a part has '
+                      'no blank-line paragraphs, each prose line becomes a scene. AI still prepares '
+                      'identities and image prompts. Image density applies to '
                       'AI scene detection. Click Divide Scenes in Analyze to apply this choice to the '
                       'selected part. Review or edit the blocks, then Analyze Story builds their details '
                       'and prompts using the saved boundaries.')

@@ -1,20 +1,53 @@
 """Selectable prose blocks for scene planning, without editing source text."""
-from PySide6.QtCore import Qt, Signal
+from math import ceil
+
+from PySide6.QtCore import Qt, Signal, QTimer
 from PySide6.QtGui import QPainter
 from PySide6.QtWidgets import (QWidget, QVBoxLayout, QHBoxLayout, QLabel,
-                               QPushButton, QScrollArea, QFrame)
+                               QPushButton, QScrollArea, QSizePolicy)
 
 from prose_to_video.gui.prose_viewer import ProseViewer
 
 
 class SceneBlock(ProseViewer):
-    clicked = Signal()
+    clicked = Signal(object)
     scene_selected = False
+
+    def __init__(self):
+        super().__init__()
+        self._fit_pending = False
+        self.setVerticalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        self.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
+        self.loaded.connect(self.fit_text)
+        self.document().documentLayout().documentSizeChanged.connect(self.schedule_fit)
+
+    def schedule_fit(self, *_):
+        if not self._fit_pending:
+            self._fit_pending = True
+            QTimer.singleShot(0, self.fit_text)
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        if event.size().width() != event.oldSize().width():
+            self.schedule_fit()
+
+    def fit_text(self):
+        self._fit_pending = False
+        height = 0
+        block = self.document().begin()
+        while block.isValid():
+            height += self.blockBoundingRect(block).height()
+            block = block.next()
+        target = max(54, ceil(height + 2 * self.document().documentMargin()
+                              + 2 * self.frameWidth() + 20))
+        if self.minimumHeight() != target or self.maximumHeight() != target:
+            self.setFixedHeight(target)
 
     def mousePressEvent(self, event):
         super().mousePressEvent(event)
         if event.button() == Qt.LeftButton:
-            self.clicked.emit()
+            self.clicked.emit(event.modifiers())
 
     def paintEvent(self, event):
         super().paintEvent(event)
@@ -34,9 +67,9 @@ class SceneDivisionEditor(QWidget):
         layout = QVBoxLayout(self)
         self.title = QLabel()
         layout.addWidget(self.title)
-        help_text = QLabel('Click two neighboring blocks to select them, then Merge Selected. '
-                          'For a split, select one block, click inside its text to place the cursor, '
-                          'then Split at Cursor. Click a scene heading to select or deselect it. '
+        help_text = QLabel('Click consecutive blocks to select them, then Merge Selected. '
+                          'Click a selected block to focus it, place the cursor inside the text, '
+                          'then Split at Cursor. Ctrl-click a block to deselect it. '
                           'Boundaries save automatically; Analyze Story uses these blocks.')
         help_text.setWordWrap(True)
         layout.addWidget(help_text)
@@ -55,7 +88,6 @@ class SceneDivisionEditor(QWidget):
         layout.addWidget(self.scroll)
         self.selected = set()
         self.blocks = []
-        self.headings = []
         self.update_selection()
 
     def show_division(self, title, body, division):
@@ -63,34 +95,31 @@ class SceneDivisionEditor(QWidget):
         self.title.setTextFormat(Qt.PlainText)
         self.selected = set()
         self.blocks = []
-        self.headings = []
         container = QWidget()
         layout = QVBoxLayout(container)
         for index, (start, end) in enumerate(division.ranges):
-            frame = QFrame()
-            frame.setFrameShape(QFrame.StyledPanel)
-            card = QVBoxLayout(frame)
-            heading = QPushButton(f'Scene {index + 1}')
-            heading.setCheckable(True)
-            heading.clicked.connect(lambda checked, i=index: self.select(i, checked))
             block = SceneBlock()
-            block.setMinimumHeight(110)
-            block.setMaximumHeight(260)
             block.setTextInteractionFlags(Qt.TextSelectableByMouse | Qt.TextSelectableByKeyboard)
             block.show_text(body[start:end])
-            block.clicked.connect(lambda i=index: self.select(i, True))
+            block.clicked.connect(lambda modifiers, i=index: self.click_block(i, modifiers))
             block.cursorPositionChanged.connect(self.update_selection)
-            card.addWidget(heading)
-            card.addWidget(block)
-            layout.addWidget(frame)
+            layout.addWidget(block)
             self.blocks.append(block)
-            self.headings.append(heading)
         layout.addStretch()
         old = self.scroll.takeWidget()
         if old:
             old.deleteLater()
         self.scroll.setWidget(container)
         self.update_selection()
+
+    def click_block(self, index, modifiers):
+        if modifiers & Qt.ControlModifier:
+            self.select(index, index not in self.selected)
+        elif index in self.selected:
+            self.selected = {index}
+            self.update_selection()
+        else:
+            self.select(index, True)
 
     def select(self, index, selected):
         if selected:
@@ -101,7 +130,7 @@ class SceneDivisionEditor(QWidget):
 
     def update_selection(self):
         indices = sorted(self.selected)
-        self.merge_button.setEnabled(len(indices) == 2 and indices[1] == indices[0] + 1)
+        self.merge_button.setEnabled(len(indices) >= 2 and indices == list(range(indices[0], indices[-1] + 1)))
         can_split = False
         if len(indices) == 1:
             block = self.blocks[indices[0]]
@@ -109,12 +138,13 @@ class SceneDivisionEditor(QWidget):
             can_split = bool(block._source_text[:cut].strip() and block._source_text[cut:].strip())
         self.split_button.setEnabled(can_split)
         self.selection_label.setText(f'{len(indices)} selected')
-        for i, heading in enumerate(self.headings):
-            heading.setChecked(i in self.selected)
-            self.blocks[i].scene_selected = i in self.selected
-            self.blocks[i].viewport().update()
-            self.blocks[i].setStyleSheet('QPlainTextEdit { border: 2px solid palette(highlight); }'
-                                         if i in self.selected else '')
+        for i, block in enumerate(self.blocks):
+            block.scene_selected = len(indices) == 1 and i in self.selected
+            block.viewport().update()
+            border = 'highlight' if i in self.selected else 'mid'
+            style = f'QPlainTextEdit {{ border: 2px solid palette({border}); padding: 8px; }}'
+            if block.styleSheet() != style:
+                block.setStyleSheet(style)
 
     def request_split(self):
         if len(self.selected) == 1:

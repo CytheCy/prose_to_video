@@ -76,11 +76,12 @@ Cancel a running audio task before saving, switching projects, or closing.
 2. Before analysis, select a part in **Analyze** and click **Divide Scenes**.
    The button applies **Settings → Pre-Stills → Scene detection**: AI scene detection reads
    that part and chooses visual beats using the image density setting; Scene Per Paragraph
-   creates one scene per blank-line paragraph. It saves scene blocks without building
+   creates one scene per blank-line paragraph, or per prose line when the part has no
+   blank-line paragraphs. It saves scene blocks without building
    character/place catalogs or image prompts. Each click generates a fresh division for
-   the selected part. Click two adjacent blocks and **Merge Selected** to join them.
+   the selected part. Select two or more consecutive blocks and **Merge Selected** to join them.
    To divide a block, select it, click inside its text to place the cursor, then click
-   **Split at Cursor**. Click a scene heading to select or deselect a block.
+   **Split at Cursor**. Click a selected block to focus it, or Ctrl-click to deselect it.
    Boundaries save automatically per part and support **Undo**. Select another part in the
    list to prepare its layout. Export matching Markdown in **Podcast Splitter** first.
    **Analyze Story** uses these saved blocks exactly, preparing identities, staging and
