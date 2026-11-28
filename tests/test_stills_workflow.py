@@ -37,6 +37,7 @@ class FakeAI:
         if schema is Beats:
             return schema(beats=[{'first_id':1,'last_id':len(content['passages'])}])
         values={name:[] if field.annotation==list[str] else '' for name,field in Staging.model_fields.items()}
+        values['depicted_characters'] = None
         values.update(title='The turn',render_type='cinematic',identity_links=['person'],
             foreground='doorframe',middle_ground='woman turns',background='stone wall',
             final_prompt='A woman with short black hair in a green coat turns toward the door. Doorframe foreground, stone wall behind, side lighting; illustrated story, 1536:864.')
@@ -545,7 +546,8 @@ def test_successful_generation_snapshots_references_and_selects_immediately(tmp_
         def capabilities(self,model):return ImageCapabilities(references=True,max_references=1)
         def validate(self,request):assert len(request.references)==1
         def submit(self,request):
-            assert request.prompt.endswith('Avoid: watermark')
+            assert 'Avoid: watermark' in request.prompt
+            assert 'Reference image 1 defines Mira' in request.prompt
             return ProviderResult(status='Completed',provider_job_id='provider-42',images=[ProviderImage(data=bytes(data),model='mock')])
     asset=generate_still(session,state,scene,Provider())
     assert state.current_still(scene.identifier)==asset

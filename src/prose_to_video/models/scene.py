@@ -24,6 +24,9 @@ class Scene(BaseModel):
     location: str | None = None
     time_of_day: str | None = None
     characters: list[str] = Field(default_factory=list)
+    # None preserves older scenes: infer visible people from the image prompt.
+    # An explicit empty list means the image contains no catalog characters.
+    depicted_characters: list[str] | None = None
     point_of_view: str | None = None
     narrative_type: str | None = None
     narrative_formats: list[str] = Field(default_factory=list)

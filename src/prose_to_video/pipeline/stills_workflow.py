@@ -14,11 +14,11 @@ from pathlib import Path
 from threading import Event
 from uuid import uuid4
 from typing import Literal
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 from prose_to_video.models.scene import Scene, source_hash, validate_partition
 from prose_to_video.models.visual_treatment import TECHNICAL_PLANNING, TECHNICAL_TREATMENTS
 from prose_to_video.models.camera_movement import CameraMovement, CAMERA_RENDER_FIELDS
-from prose_to_video.pipeline.still_camera import still_camera
+from prose_to_video.pipeline.still_camera import still_camera, limit_static_holds
 from prose_to_video.models.image_job import ImageRequest, ImageReference
 from prose_to_video.models.video_render import RenderPlan, RenderSettings, PlannedSegment
 from prose_to_video.pipeline.audio_transcription import source_file_hash
@@ -123,7 +123,13 @@ class Workflow(Record):
     jobs: list[dict] = Field(default_factory=list)
     migration_notes: list[str] = Field(default_factory=list)
 
+    @model_validator(mode='after')
+    def enforce_camera_pacing(self):
+        limit_static_holds(self.scenes)
+        return self
+
     def save(self, root: Path):
+        self.enforce_camera_pacing()
         fd, name = tempfile.mkstemp(prefix='.workflow-', dir=root)
         try:
             with os.fdopen(fd, 'w', encoding='utf-8') as stream:
@@ -366,7 +372,8 @@ def assign_character_versions(state, character_id, versions, sections):
     updated.catalogs[index:index] = replacements
     names = {n.casefold() for c in members for n in [c.name, *c.aliases]} - PRONOUNS
     for scene in updated.scenes:
-        if not (member_ids.intersection(scene.identity_links) or names.intersection(n.casefold() for n in scene.characters)):
+        if not (member_ids.intersection(scene.identity_links) or names.intersection(
+                n.casefold() for n in [*scene.characters, *(scene.depicted_characters or [])])):
             continue
         part = next((s.identifier for s in sections if s.body_start <= scene.start < s.end), None)
         owner = next((c for c in replacements if part in c.part_ids), None)
@@ -375,6 +382,10 @@ def assign_character_versions(state, character_id, versions, sections):
                 *(i for i in scene.identity_links if i not in member_ids), owner.identifier]))
             scene.characters = list(dict.fromkeys([
                 *(n for n in scene.characters if n.casefold() not in names), owner.name]))
+            if scene.depicted_characters is not None and names.intersection(
+                    n.casefold() for n in scene.depicted_characters):
+                scene.depicted_characters = list(dict.fromkeys([
+                    *(n for n in scene.depicted_characters if n.casefold() not in names), owner.name]))
     return updated
 
 
@@ -423,6 +434,7 @@ class Staging(Record):
     location: str
     time_of_day: str
     characters: list[str]
+    depicted_characters: list[str] | None = None
     identity_links: list[str]
     point_of_view: str
     narrative_type: str
@@ -480,7 +492,8 @@ Include the supplied project style and aspect ratio. No generic masterpiece adje
 unintended text, captions, watermarks, collages or contradictory staging.
 Choose camera_movement from the schema for animating the still over its scene duration.
 Favor restrained zooms, pans or static holds suited to composition and pacing; vary movements
-where appropriate. This is a video instruction; do not include movement in the still image prompt.
+where appropriate. Never use more than two consecutive static holds; use a slow drift
+to break longer runs. This is a video instruction; do not include movement in the still image prompt.
 Do not put administrative fields such as boundary_reason in the prompt.
 Return every structured field; use empty strings/lists where irrelevant.'''
 
@@ -510,6 +523,10 @@ def treatment_prompt(prompt, render_type, explanatory_focus):
 IDENTITY_LINKS = '''identity_links must contain only exact identifier values from the supplied catalog.
 Never use character/place names, aliases, pronouns, or newly invented IDs in identity_links.
 Use an empty list when no catalog identity is depicted.
+Always populate depicted_characters with the canonical catalog names of people actually
+visible in the final image, including both panels of a split composition. Use [] when none
+are visible. Exclude voice-only callers, offscreen speakers, and people merely mentioned.
+Every depicted catalog character must also have their identifier in identity_links.
 In characters, list the canonical names of all characters actually participating in this scene,
 including those referred to only by unambiguous pronouns or aliases. Resolve he/she/they and
 descriptive references using the prose, earlier context and catalog; do not create a new person
@@ -537,6 +554,53 @@ def resolve_identity_links(links, catalog):
         else:
             unknown.append(link)
     return resolved, unknown
+
+
+def reconcile_depicted_characters(scene, catalog):
+    """Repair missing links from visible subjects, never from dialogue alone.
+
+    New staging declares visible subjects explicitly. Older saved scenes use only
+    affirmative name mentions in the image prompt, not names in the source prose.
+    Ambiguous versions require a choice rather than silently losing a reference.
+    """
+    characters = [c for c in catalog if c.kind == 'Character']
+    visible = scene.depicted_characters
+    if visible is None:
+        visible = []
+        clauses = re.split(r'[.;\n]', scene.final_prompt)
+        for c in characters:
+            declared = {n.strip().casefold() for n in scene.characters}
+            known_subject = c.identifier in scene.identity_links or declared.intersection(
+                n.casefold() for n in [c.name, *c.aliases])
+            # A short alias can also be an ordinary word (e.g. Midnight blue).
+            names = [n for n in [c.name, *(c.aliases if known_subject else [])]
+                     if n.strip().casefold() not in PRONOUNS and n.strip()]
+            for clause in clauses:
+                if not any(re.search(r"(?<!\w)" + re.escape(n) + r"(?!\w|[’']s\b)", clause, re.I) for n in names):
+                    continue
+                if (re.match(r'\s*(?:avoid:\s*)?(?:no|without|exclude)\b', clause, re.I) or
+                        re.search(r'\b(offscreen|off-screen|voice.only|heard.but|not.shown|not.visible|not.physically.present)\b', clause, re.I)):
+                    continue
+                visible.append(c.name)
+                break
+    links, unresolved = resolve_identity_links(visible, characters)
+    if unresolved:
+        raise ValueError('Choose an unambiguous depicted character for: ' + ', '.join(unresolved))
+    existing = scene.identity_links
+    if scene.depicted_characters is not None:
+        character_ids = {c.identifier for c in characters}
+        existing = [link for link in existing if link not in character_ids]
+    scene.identity_links = list(dict.fromkeys([*existing, *links]))
+    return links
+
+
+def scene_catalog(session, state, scene):
+    """Limit shared aliases to the character version that owns this part."""
+    from prose_to_video.pipeline.manuscript import parse_manuscript
+    text = read_prose(session.project.resolved_prose(session.root))
+    part_id = next((s.identifier for s in parse_manuscript(text)
+                    if s.body_start <= scene.start < s.end), None)
+    return [c for c in state.catalogs if not c.character_group_id or part_id in c.part_ids]
 
 
 def units(text, limit):
@@ -574,6 +638,8 @@ def dependency(state, scene):
     data = scene.model_dump(exclude={'final_prompt', 'negative_prompt', 'prompt_dependency', 'manual_fields'} | CAMERA_RENDER_FIELDS)
     if not scene.pre_analysis_notes:
         data.pop('pre_analysis_notes', None)  # Keep existing projects' prompt hashes stable.
+    if scene.depicted_characters is None:
+        data.pop('depicted_characters', None)
     identities = [c.model_dump(exclude={'character_appearances'} |
                                ({'character_group_id', 'character_source_part_ids'} if not c.character_group_id else set()))
                   for c in state.catalogs if c.identifier in scene.identity_links]
@@ -962,8 +1028,12 @@ Do not invent events or relationships. Use existing IDs for existing identities.
                 result = request(f'scene-{start}-{end}', ART_DIRECTION + '\n' + IDENTITY_LINKS,
                     content, Staging, description)
                 links, unknown = resolve_identity_links(result.identity_links, scene_catalog)
+                _, missing_subjects = resolve_identity_links(result.depicted_characters or [],
+                    [c for c in scene_catalog if c.kind == 'Character'])
+                unknown = list(dict.fromkeys([*unknown, *missing_subjects]))
                 if not unknown:
                     result.identity_links = links
+                    reconcile_depicted_characters(result, scene_catalog)
                     break
                 discard_invalid(result)
                 if attempt == 2:
@@ -974,7 +1044,7 @@ Do not invent events or relationships. Use existing IDs for existing identities.
                 content['identity_link_correction'] = {
                     'invalid_links': unknown,
                     'instruction': 'Return the complete scene again using only catalog identifiers in identity_links. '
-                        'Resolve identities against the catalog; do not invent IDs.'}
+                        'Resolve identities and depicted_characters against the catalog; do not invent IDs.'}
             data = result.model_dump()
             data['final_prompt'] = treatment_prompt(
                 result.final_prompt, result.render_type, result.explanatory_focus)
@@ -1007,12 +1077,20 @@ def regenerate_prompt(session, state, scene, provider):
     prose = _scene_prose(scene.text, 0, len(scene.text), headings)
     scene_data = scene.model_dump()
     scene_data['text'] = prose
-    result = Staging.model_validate(provider._request(ART_DIRECTION,
+    catalog = scene_catalog(session, state, scene)
+    result = Staging.model_validate(provider._request(ART_DIRECTION + '\n' + IDENTITY_LINKS,
         json.dumps({'prose': prose, 'scene': scene_data, 'style': state.style,
             'pre_analysis_notes': scene.pre_analysis_notes,
             'world_prompt': scene_world_prompt(state, scene),
-            'catalog': [c.model_dump() for c in state.catalogs if c.identifier in scene.identity_links],
+            'catalog': [c.model_dump() for c in catalog],
             'aspect_ratio': f'{state.image_settings.width}:{state.image_settings.height}'}), Staging))
+    result.identity_links, unknown = resolve_identity_links(result.identity_links, catalog)
+    if unknown:
+        raise ValueError('Unknown or ambiguous identity links: ' + ', '.join(unknown))
+    reconcile_depicted_characters(result, catalog)
+    scene.depicted_characters = result.depicted_characters
+    scene.identity_links = list(dict.fromkeys([*scene.identity_links, *result.identity_links]))
+    reconcile_depicted_characters(scene, catalog)
     scene.final_prompt = treatment_prompt(result.final_prompt, scene.render_type, scene.explanatory_focus)
     scene.negative_prompt = result.negative_prompt
     scene.prompt_dependency = dependency(state, scene); state.save(session.root)
@@ -1095,6 +1173,11 @@ def generate_still(session, state, scene, provider, cancel=None, progress=lambda
     if source_hash(read_prose(session.project.resolved_prose(session.root))) != state.prose_hash and state.prose_hash:
         raise ValueError('Source prose changed; existing images retained. Resolve anchors before generation.')
     if not scene.final_prompt.strip(): raise ValueError('Write or generate the scene prompt first')
+    before = list(scene.identity_links)
+    reconcile_depicted_characters(scene, scene_catalog(session, state, scene))
+    if scene.identity_links != before:
+        state.save(session.root)
+        progress('Restored missing character links from the depicted subjects')
     settings = state.image_settings
     refs = [p for c in state.catalogs if c.identifier in scene.identity_links for p in c.references]
     refs = list(dict.fromkeys(refs)) if settings.use_references else []
@@ -1117,6 +1200,26 @@ def generate_still(session, state, scene, provider, cancel=None, progress=lambda
     style_prompt = load_visual_styles().selected_prompt()
     if style_prompt:
         request = request.model_copy(update={'prompt': request.prompt + '\nStyle: ' + style_prompt})
+    if refs:
+        bindings = []
+        for c in state.catalogs:
+            if c.identifier not in scene.identity_links:
+                continue
+            for path in c.references:
+                if path in refs:
+                    number = refs.index(path) + 1
+                    if c.kind == 'Character':
+                        bindings.append(f'Reference image {number} defines {c.name}. Preserve this exact '
+                            'character identity: face shape, hair, apparent age, skin tone, build, and '
+                            'distinguishing features. Adapt the rendering to the requested style while '
+                            'keeping the person recognizable. Do not substitute a generic person or '
+                            'transfer these features to another character. Apply this reference wherever '
+                            f'{c.name} is shown, including their panel in a split composition.')
+                    else:
+                        bindings.append(f'Reference image {number} defines the setting {c.name}, not a character.')
+        request = request.model_copy(update={'prompt': request.prompt + '\nCharacter continuity:\n' +
+            '\n'.join(bindings) + '\nReferences guide the depicted subjects and settings only; '
+            'do not add extra people or copy reference backgrounds into the scene.'})
     provider.validate(request)
     job = {'id': str(uuid4()), 'scene_id': scene.identifier, 'status': 'Submitting', 'request': request.model_dump(), 'provider': provider.name}
     state.jobs.append(job); state.save(session.root)
@@ -1199,6 +1302,7 @@ def assemble_timeline(session, state, cancel=None, progress=lambda *_: None, *, 
         raise ValueError('Source prose or audio changed during assembly; saved timeline preserved')
     updated.save(session.root)
     state.timeline = updated.timeline
+    state.scenes = updated.scenes
     state.timeline_audio_hash = updated.timeline_audio_hash
     state.timeline_mode = updated.timeline_mode
     return state.timeline
@@ -1322,6 +1426,7 @@ def render_plan(session, state, *, approved_audio_hash=None):
     duration = inspect_audio(audio).duration
     validate_timeline(state.timeline, duration)
     settings = state.render_settings; segments = []
+    state.enforce_camera_pacing()
     for t in state.timeline:
         asset = state.current_still(t.scene_id)
         if not asset: raise ValueError('Missing selected image')

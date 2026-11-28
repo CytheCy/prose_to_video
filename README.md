@@ -123,6 +123,15 @@ Cancel a running audio task before saving, switching projects, or closing.
    scene to highlight its exact passage. List fields use one entry per line. Manual
    edits save automatically; prompt regeneration is explicit. Select prose to split at its start,
    or merge with the next scene. Existing images remain available after restructuring.
+   **Depicted characters** lists catalog characters visible in the image, including both
+   sides of a split scene. Voice-only callers and people merely mentioned belong outside
+   this list. Analysis and generation reconcile these subjects with identity links so
+   their saved references are attached. Older scenes infer visible subjects from the
+   image prompt; leave the field blank to use this inference, or enter `[]` for none.
+   With **Use references** enabled, outgoing prompts identify each reference by character
+   and require recognizable identity across the chosen artistic style. Part-specific
+   character versions keep their own references. Existing stills require regeneration
+   to benefit from these checks.
    Technical explanation can use a concept map (systems/flows), blueprint (sections/construction),
    CAD visualization (geometry), or product showcase (device appearance). Action involving technology
    can remain cinematic. **Explanatory focus** records the source-supported idea the image should
@@ -177,7 +186,10 @@ anchored zooms, slow drift, breathing, or a static hold. Focal-point movements e
 X/Y coordinates from 0 to 1, measured from the original image's top-left corner.
 Moving shots fill and crop to the video aspect ratio with bounded viewports so no
 image edge exposes a gap. Static holds retain the configured image fit policy.
-Existing scenes default to static holds. The audio timeline previews still selection;
+No more than two included scenes can use static holds in a row. Every third
+consecutive static hold automatically becomes a slow drift, including in existing
+projects and after manual edits. Excluded scenes do not interrupt the count.
+The audio timeline previews still selection;
 use Preview Export to watch rendered camera motion.
 
 The timeline table edits display start/end times in seconds. Adjust both sides of a shared boundary,

@@ -7,6 +7,21 @@ from prose_to_video.models.video_render import CameraFrame, RenderSettings
 STILL_MOTION_SCALE = 3
 
 
+def limit_static_holds(scenes):
+    """Break runs of included static holds with a slow drift every third shot."""
+    consecutive = 0
+    for scene in scenes:
+        if not scene.production_included:
+            continue
+        if scene.camera_movement == 'static_hold':
+            consecutive += 1
+            if consecutive > 2:
+                scene.camera_movement = 'slow_drift'
+                consecutive = 0
+        else:
+            consecutive = 0
+
+
 def still_motion_amount(settings: RenderSettings) -> float:
     return {'None': 0, 'Subtle': .06, 'Moderate': .12, 'Strong': .20,
             'Custom': settings.custom_motion}[settings.motion_intensity]

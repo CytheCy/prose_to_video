@@ -98,6 +98,7 @@ def test_direct_stills_switch_styles_without_changing_scene_or_references(tmp_pa
     state.scenes = [scene]
     character = Identity(kind='Character', name='Mira', description='Green coat')
     state.catalogs = [character]
+    scene.identity_links = [character.identifier]
     original_scene = scene.model_dump()
     requests = []
     class Provider:

@@ -168,6 +168,8 @@ class MainWindow(QMainWindow):
         self.catalog_lists = {}; self.catalog_edits = {}
         self.character_reference_index = 0
         self._character_reference_id = None
+        self.place_reference_index = 0
+        self._place_reference_id = None
         for kind,page in [('Place',self.place),('Character',self.character)]:
             listing = QListWidget(); edit = QPlainTextEdit()
             self.catalog_lists[kind]=listing; self.catalog_edits[kind]=edit
@@ -214,7 +216,25 @@ class MainWindow(QMainWindow):
                 self.delete_place_button.setToolTip('Delete the selected place and its scene links. Reference images are kept.')
                 self.delete_place_button.clicked.connect(self.delete_place)
                 page.layout().addWidget(self.delete_place_button)
-                details = page; details.layout().addWidget(listing)
+                split = QSplitter(); split.addWidget(listing)
+                details = QWidget(); QVBoxLayout(details); split.addWidget(details)
+                split.setStretchFactor(1, 3); page.layout().addWidget(split)
+                self.place_reference_preview = ReferencePreview()
+                self.place_reference_preview.setMinimumSize(240, 300)
+                details.layout().addWidget(self.place_reference_preview, 1)
+                self.place_reference_navigation = QWidget()
+                navigation = QHBoxLayout(self.place_reference_navigation)
+                self.previous_place_reference = QPushButton('Previous Image')
+                self.next_place_reference = QPushButton('Next Image')
+                self.place_reference_position = QLabel()
+                self.place_reference_position.setAlignment(Qt.AlignCenter)
+                navigation.addWidget(self.previous_place_reference)
+                navigation.addWidget(self.place_reference_position, 1)
+                navigation.addWidget(self.next_place_reference)
+                details.layout().addWidget(self.place_reference_navigation)
+                self.previous_place_reference.clicked.connect(lambda:self.change_place_reference(-1))
+                self.next_place_reference.clicked.connect(lambda:self.change_place_reference(1))
+                edit.setMaximumHeight(140)
                 self.world_prompt_count = QLabel()
                 details.layout().addWidget(self.world_prompt_count)
             details.layout().addWidget(QLabel('Canonical description · Edits save automatically')); details.layout().addWidget(edit)
@@ -237,11 +257,14 @@ class MainWindow(QMainWindow):
         self.prose.loaded.connect(self.show_scene)
         detail = QWidget(); form = QFormLayout(detail); self.fields = {}
         excluded = {'identifier','sequence','start','end','text','source_version','production_included','prompt_dependency','manual_fields','pre_analysis_notes'}
-        self.list_fields = {'characters','narrative_formats','important_objects','actions','dialogue_participants','identity_links'}
+        self.list_fields = {'characters','depicted_characters','narrative_formats','important_objects','actions','dialogue_participants','identity_links'}
         for name in Scene.model_fields:
             if name in excluded: continue
             edit = QPlainTextEdit(); edit.setMaximumHeight(100 if name=='final_prompt' else 65)
             if name in self.list_fields: edit.setToolTip('One item per line; identity links use catalog IDs')
+            if name == 'depicted_characters':
+                edit.setToolTip('Visible catalog character names, one per line. Exclude people only heard or mentioned. '
+                    'Leave blank to infer from the image prompt; enter [] for no visible characters.')
             if name == 'explanatory_focus':
                 edit.setToolTip('The source-supported idea this image explains. Leave empty for narrative action. Regenerate Prompt to apply changes.')
             elif name == 'render_type':
@@ -972,6 +995,11 @@ class MainWindow(QMainWindow):
         updated.manual_fields = sorted(set(scene.manual_fields + [name]))
         self.production_state.scenes[self.production_state.scenes.index(scene)] = updated
         self.production_state.save(self.production_session.root)
+        for current in self.production_state.scenes:
+            box = self.camera_movement_boxes.get(current.identifier)
+            if box is not None:
+                with QSignalBlocker(box):
+                    box.setCurrentText(current.camera_movement)
         self.record_edit(before, ('scene', identifier, name))
         self.update_video_preview()
         if self.scene() and self.scene().identifier == identifier:
@@ -1188,6 +1216,11 @@ class MainWindow(QMainWindow):
                 c is not None and self.session is not None and self.worker is None)
             selected = self.world_prompt_selected()
             self.world_prompt_count.setText(f'World building prompt: {len(self.state.world_prompt)}/{WORLD_PROMPT_LIMIT} characters' if selected else '')
+            identifier = c.identifier if c else None
+            if identifier != self._place_reference_id:
+                self.place_reference_index = 0
+            self._place_reference_id = identifier
+            self.show_place_reference()
         if kind == 'Character':
             parts = [self.story_parts.item(i).text() for i in range(self.story_parts.count())
                      if c and self.story_parts.item(i).data(Qt.UserRole) in c.part_ids]
@@ -1212,6 +1245,31 @@ class MainWindow(QMainWindow):
                 self.character_reference_index = 0
             self._character_reference_id = identifier
             self.show_character_reference()
+
+    def show_place_reference(self):
+        place = self.identity('Place')
+        paths = place.references if place else []
+        count = len(paths)
+        self.place_reference_index = min(max(0, self.place_reference_index), max(0, count - 1))
+        index = self.place_reference_index
+        self.place_reference_navigation.setVisible(count > 1)
+        self.previous_place_reference.setEnabled(index > 0)
+        self.next_place_reference.setEnabled(index < count - 1)
+        self.place_reference_position.setText(f'{index + 1} / {count}' if count else '')
+        if not place:
+            self.place_reference_preview.setText('Select a place to see its reference image.')
+        elif not paths or not self.session:
+            self.place_reference_preview.setText('No reference image for this place. Use Import Reference to add one.')
+        else:
+            pixmap = QPixmap(str(self.session.root / paths[index]))
+            if pixmap.isNull():
+                self.place_reference_preview.setText('Reference image is missing or unreadable.')
+            else:
+                self.place_reference_preview.setPixmap(pixmap)
+
+    def change_place_reference(self, step):
+        self.place_reference_index += step
+        self.show_place_reference()
 
     def show_character_reference(self):
         character = self.identity('Character')
@@ -1293,9 +1351,15 @@ class MainWindow(QMainWindow):
             updated.catalogs = [c for c in updated.catalogs if c.identifier != character.identifier]
             updated.reference_identities = [c for c in updated.reference_identities
                                             if c.identifier != character.identifier]
+            removed_names = {n.casefold() for n in [character.identifier, character.name, *character.aliases]}
+            remaining_names = {n.casefold() for c in updated.catalogs if c.kind == 'Character'
+                               for n in [c.identifier, c.name, *c.aliases]}
             for scene in updated.scenes:
                 scene.identity_links = [identifier for identifier in scene.identity_links
                                         if identifier != character.identifier]
+                if scene.depicted_characters is not None:
+                    scene.depicted_characters = [name for name in scene.depicted_characters
+                        if name.casefold() not in removed_names - remaining_names]
             updated.save(self.session.root)
             self.state = updated
             self.refresh()
@@ -1342,6 +1406,9 @@ class MainWindow(QMainWindow):
             from prose_to_video.storage.visual_library import VisualLibrary
             def done(asset):
                 c.references.append(asset.path); self.state.save(self.session.root)
+                if kind == 'Place':
+                    self.place_reference_index = len(c.references) - 1
+                    self.show_place_reference()
             self.run(lambda cancel,progress:VisualLibrary(self.session.root).import_image(Path(path)), done,
                 description=f'Import reference: {Path(path).name} · Checking and saving the image for {c.name}')
         self.guarded(work)
@@ -1446,6 +1513,8 @@ class MainWindow(QMainWindow):
         before = self.edit_snapshot()
         text = self.fields[name].toPlainText()
         value = text.splitlines() if name in self.list_fields else text
+        if name == 'depicted_characters':
+            value = None if not text.strip() else [] if text.strip() == '[]' else text.splitlines()
         key = (scene.identifier, name)
         try:
             updated = Scene.model_validate(scene.model_dump() | {name: value})
@@ -1458,11 +1527,13 @@ class MainWindow(QMainWindow):
         if getattr(scene, name) != value:
             updated.manual_fields = sorted(set(scene.manual_fields + [name]))
             if name == 'final_prompt':
+                updated.depicted_characters = None
                 updated.prompt_dependency = dependency(self.state, updated)
             self.state.scenes[self.state.scenes.index(scene)] = updated
             self.persist_edits()
             if name in CAMERA_RENDER_FIELDS:
                 self.refresh_video_scenes()
+                self.show_scene()
         self.record_edit(before, ('scene', *key))
 
     def show_scene(self,*_):
@@ -1470,6 +1541,8 @@ class MainWindow(QMainWindow):
         for name,edit in self.fields.items():
             value=getattr(s,name) if s else ''
             text = '\n'.join(value) if isinstance(value,list) else str(value) if value is not None else ''
+            if name == 'depicted_characters' and value == []:
+                text = '[]'
             with QSignalBlocker(edit):
                 edit.setPlainText(self._scene_drafts.get((s.identifier, name), text) if s else text)
         if s and s.end <= len(self.prose._source_text):
@@ -1482,6 +1555,8 @@ class MainWindow(QMainWindow):
             self.require(); s=self.scene()
             if not s:return
             changes={k:(edit.toPlainText().splitlines() if k in self.list_fields else edit.toPlainText()) for k,edit in self.fields.items()}
+            visible = self.fields['depicted_characters'].toPlainText().strip()
+            changes['depicted_characters'] = None if not visible else [] if visible == '[]' else visible.splitlines()
             updated=Scene.model_validate(s.model_dump()|changes)
             changed=[k for k in changes if getattr(s,k)!=getattr(updated,k)]
             updated.manual_fields=list(set(s.manual_fields+changed))
@@ -1520,6 +1595,8 @@ class MainWindow(QMainWindow):
             if a.production_included!=b.production_included:raise ValueError('Cannot merge across manuscript exclusions')
             if any(t.scene_id in {a.identifier,b.identifier} for t in self.state.timeline):raise ValueError('Timeline placements preserved; merge requires a project without these placements')
             data=a.model_dump(); data.update(end=b.end,text=a.text+b.text,final_prompt='',prompt_dependency='',identity_links=list(set(a.identity_links+b.identity_links)))
+            data['depicted_characters'] = (None if a.depicted_characters is None or b.depicted_characters is None
+                else list(dict.fromkeys(a.depicted_characters + b.depicted_characters)))
             data['pre_analysis_notes'] = '\n\n'.join(filter(None, [a.pre_analysis_notes, b.pre_analysis_notes]))
             self.state.scenes[i:i+2]=[Scene(**data)]; self.renumber((a.start, b.end))
         self.guarded(work)

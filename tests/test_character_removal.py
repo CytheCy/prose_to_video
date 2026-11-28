@@ -29,7 +29,8 @@ window.state.reference_identities = [mara.model_copy(deep=True), ada.model_copy(
 reference = session.root / mara.references[0]
 reference.write_bytes(b'existing reference')
 window.state.scenes = [Scene(sequence=i, start=i-1, end=i, text='A',
-    characters=['Ada', 'Mara'], identity_links=[ada.identifier, mara.identifier, place.identifier],
+    characters=['Ada', 'Mara'], depicted_characters=['Ada', 'Mara'],
+    identity_links=[ada.identifier, mara.identifier, place.identifier],
     final_prompt='Existing prompt') for i in (1, 2)]
 window.state.scenes[0].identity_links.append(one_off.identifier)
 for scene in window.state.scenes:
@@ -67,6 +68,7 @@ restored = load_workflow(session)
 assert [c.identifier for c in restored.catalogs] == [one_off.identifier, ada.identifier, place.identifier]
 assert [c.identifier for c in restored.reference_identities] == [ada.identifier]
 assert all(mara.identifier not in scene.identity_links for scene in restored.scenes)
+assert all(scene.depicted_characters == ['Ada'] for scene in restored.scenes)
 assert all(ada.identifier in scene.identity_links and place.identifier in scene.identity_links
            for scene in restored.scenes)
 assert all(scene.final_prompt == 'Existing prompt' for scene in restored.scenes)

@@ -93,4 +93,5 @@ def load_video_part(session, state, section, source_text):
         for scene in part.scenes:
             for name in ('camera_movement', 'camera_focal_x', 'camera_focal_y'):
                 setattr(scene, name, getattr(old[scene.identifier], name))
+    part.enforce_camera_pacing()
     return part_session, part

@@ -13,6 +13,77 @@ from prose_to_video.pipeline.stills_workflow import Workflow, dependency
 from prose_to_video.rendering.ffmpeg_renderer import image_filter
 
 
+def test_static_hold_limit_ignores_exclusions_and_preserves_other_movements(tmp_path):
+    from prose_to_video.pipeline.still_camera import limit_static_holds
+
+    labels = ['static_hold'] * 9 + ['pan_left'] + ['static_hold'] * 3
+    scenes = [Scene(sequence=i + 1, start=i, end=i + 1, text='A', camera_movement=label)
+              for i, label in enumerate(labels)]
+    scenes[1].production_included = False
+    state = Workflow(scenes=scenes)
+    expected = ['static_hold', 'static_hold', 'static_hold', 'slow_drift',
+                'static_hold', 'static_hold', 'slow_drift', 'static_hold',
+                'static_hold', 'pan_left', 'static_hold', 'static_hold', 'slow_drift']
+    assert [s.camera_movement for s in state.scenes] == expected
+    limit_static_holds(state.scenes)
+    assert [s.camera_movement for s in state.scenes] == expected
+
+    # Saving a manual edit must repair a newly introduced run too.
+    state.scenes[3].camera_movement = 'static_hold'
+    state.save(tmp_path)
+    restored = Workflow.model_validate_json((tmp_path / 'stills-workflow.json').read_text())
+    assert [s.camera_movement for s in restored.scenes] == expected
+
+
+def test_old_static_chapter_exports_motion_every_third_still(tmp_path):
+    import wave
+    import xml.etree.ElementTree as ET
+    from types import SimpleNamespace
+    from prose_to_video.models.scene import source_hash
+    from prose_to_video.pipeline.audio_transcription import source_file_hash
+    from prose_to_video.pipeline.stills_workflow import Interval, Still, render_plan
+    from prose_to_video.storage.kdenlive_export import export_kdenlive
+
+    text = 'ABCDEFGHI'
+    prose = tmp_path / 'story.txt'
+    prose.write_text(text)
+    audio = tmp_path / 'narration.wav'
+    with wave.open(str(audio), 'wb') as stream:
+        stream.setparams((1, 2, 8000, 0, 'NONE', 'not compressed'))
+        stream.writeframes(b'\0\0' * 8000 * 9)
+    image_path = tmp_path / 'still.png'
+    image = QImage(160, 90, QImage.Format_RGB32)
+    image.fill(0xff123456)
+    assert image.save(str(image_path))
+    state = Workflow(prose_hash=source_hash(text), timeline_audio_hash=source_file_hash(audio),
+                     render_settings=RenderSettings(width=160, height=90, frame_rate=12))
+    for i, char in enumerate(text):
+        scene = Scene(sequence=i + 1, start=i, end=i + 1, text=char)
+        state.scenes.append(scene)
+        still = Still(scene_id=scene.identifier, source_hash=state.prose_hash, start=i,
+                      end=i + 1, excerpt=char, path='still.png', prompt='Still')
+        state.stills.append(still)
+        state.selected[scene.identifier] = still.identifier
+        state.timeline.append(Interval(scene_id=scene.identifier, start=i, end=i + 1,
+                                       speech_start=i, speech_end=i + 1))
+    # Simulate the old saved chapter, before the new pacing rule existed.
+    raw = state.model_dump_json()
+    state = Workflow.model_validate_json(raw)
+    expected = ['Static', 'Static', 'slow_drift'] * 3
+    assert [still_camera(s.camera_movement, state.render_settings, seed=s.identifier).kind
+            for s in state.scenes] == expected
+    session = SimpleNamespace(root=tmp_path, project=SimpleNamespace(
+        identifier='test', resolved_audio=lambda root: audio, resolved_prose=lambda root: prose))
+    # Also cover callers that mutate scenes without saving/reloading first.
+    state.scenes[2].camera_movement = 'static_hold'
+    plan = render_plan(session, state)
+    assert [s.camera.kind for s in plan.segments] == expected
+    path = export_kdenlive(plan, tmp_path / 'export')
+    rects = ET.parse(path).findall("playlist[@id='video_track_a']/entry/filter/property[@name='rect']")
+    animated = [len({key.split('=', 1)[1] for key in rect.text.split(';')}) > 1 for rect in rects]
+    assert animated == [False, False, True] * 3
+
+
 def test_movement_does_not_stale_still_prompt():
     scene = Scene(sequence=1, start=0, end=1, text='A')
     state = Workflow(scenes=[scene])
@@ -102,6 +173,21 @@ assert window.camera_movement_boxes[scene.identifier].currentText() == 'static_h
 window.fields['camera_movement'].setPlainText('zoom_in_focal_point')
 window.update_scene_camera(scene.identifier, 'camera_focal_x', .2)
 assert load_workflow(session).scenes[0].camera_focal_x == .2
+
+# A manual edit that creates three holds updates both the saved state and controls.
+window.state.scenes = [Scene(sequence=i+1, start=i, end=i+1, text='A',
+    camera_movement='zoom_in' if i == 1 else 'static_hold') for i in range(3)]
+window.state.save(session.root)
+window.refresh()
+middle, last = window.state.scenes[1:]
+window.camera_movement_boxes[middle.identifier].setCurrentText('static_hold')
+assert [s.camera_movement for s in load_workflow(session).scenes] == [
+    'static_hold', 'static_hold', 'slow_drift']
+assert window.camera_movement_boxes[last.identifier].currentText() == 'slow_drift'
+window.undo()
+assert [s.camera_movement for s in load_workflow(session).scenes] == [
+    'static_hold', 'zoom_in', 'static_hold']
+assert window.camera_movement_boxes[last.identifier].currentText() == 'static_hold'
 assert window.close()
 '''
     result = subprocess.run([sys.executable, '-c', script, str(tmp_path)], capture_output=True,
