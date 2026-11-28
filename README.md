@@ -73,16 +73,19 @@ Cancel a running audio task before saving, switching projects, or closing.
    Imports preserve the original files. Re-import the active prose file after editing it to reload its changed text; other duplicate source filenames are rejected.
    Narration audio for Analyze comes from the **Podcast Splitter** exports.
 
-2. Before analysis, optionally select a part in **Analyze** and click **Divide Scenes**.
-   The prose window shows one block per paragraph initially, or reuses that part's existing
-   analyzed scenes. Click two adjacent blocks and **Merge Selected** to join them.
+2. Before analysis, select a part in **Analyze** and click **Divide Scenes**.
+   The button applies **Settings → Pre-Stills → Scene detection**: AI scene detection reads
+   that part and chooses visual beats using the image density setting; Scene Per Paragraph
+   creates one scene per blank-line paragraph. It saves scene blocks without building
+   character/place catalogs or image prompts. Each click generates a fresh division for
+   the selected part. Click two adjacent blocks and **Merge Selected** to join them.
    To divide a block, select it, click inside its text to place the cursor, then click
    **Split at Cursor**. Click a scene heading to select or deselect a block.
    Boundaries save automatically per part and support **Undo**. Select another part in the
    list to prepare its layout. Export matching Markdown in **Podcast Splitter** first.
    **Analyze Story** uses these saved blocks exactly, preparing identities, staging and
-   prompts without choosing new boundaries. Parts without saved blocks use the scene
-   detection setting. Revising a layout rebuilds only scenes whose boundaries changed;
+   prompts without choosing new boundaries. Divide each selected part before analyzing.
+   Revising a layout rebuilds only scenes whose boundaries changed;
    completed scenes, images and timeline placements in other parts are preserved.
 
    **Analyze Story** builds a shared character/place catalog from the entire source story once,
@@ -92,9 +95,9 @@ Cancel a running audio task before saving, switching projects, or closing.
    **Podcast Splitter** first; missing or stale chapter files stop analysis. The imported
    source supplies part boundaries and offset validation for scenes.
    Headings divide and name parts; they are omitted from scenes and excluded-material rows.
-   Catalog analysis reads the complete source in bounded requests. Scene analysis
-   plans visual beats from selected chapter exports using validated sentence IDs,
-   and writes staging, a camera movement, and a self-contained TTI prompt for each scene. It does not
+   Catalog analysis reads the complete source in bounded requests. Divide Scenes
+   plans visual beats from the selected chapter export using validated sentence IDs.
+   Analyze Story writes staging, a camera movement, and a self-contained TTI prompt for each scene. It does not
    generate images. Cancel safely; Analyze Story resumes saved checkpoints.
    After prose changes, Analyze Story clears the previous analysis, scenes, prompts,
    still selections and timeline, then rebuilds through image prompts. Reference

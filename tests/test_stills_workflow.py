@@ -498,7 +498,8 @@ gui.make_provider = lambda settings: None
 with TemporaryDirectory() as folder:
     window.load(create_project(Path(folder), 'Sound test'))
     for outcome in ('success', 'canceled', 'failed'):
-        def analyze(session, state, provider, settings, cancel, progress):
+        def analyze(session, state, provider, settings, cancel, progress, *, require_divisions=False):
+            assert require_divisions
             if outcome == 'failed':
                 raise ValueError('Analysis failed')
             if outcome == 'canceled':

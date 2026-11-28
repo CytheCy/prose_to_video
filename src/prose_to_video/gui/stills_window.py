@@ -23,7 +23,7 @@ from prose_to_video.models.scene import Scene, source_hash
 from prose_to_video.models.camera_movement import CAMERA_MOVEMENT_IDS, CAMERA_RENDER_FIELDS
 from prose_to_video.gui.prose_viewer import ProseViewer
 from prose_to_video.gui.scene_division_editor import SceneDivisionEditor
-from prose_to_video.pipeline.scene_division import initial_division, split_division, merge_division
+from prose_to_video.pipeline.scene_division import divide_part, split_division, merge_division
 from prose_to_video.gui.podcast_panel import PodcastPanel
 from prose_to_video.gui.create_project_dialog import CreateProjectDialog
 from prose_to_video.gui.audio_player import AudioPlayer
@@ -494,6 +494,10 @@ class MainWindow(QMainWindow):
         if isinstance(result, Workflow):
             self.message(f'Analysis complete · {len(listed_identities(result))} recurring characters and places; '
                 f'{len(result.scenes)} scenes with staging and image prompts. Review Scenes or generate stills.')
+        from prose_to_video.pipeline.scene_division import SceneDivision
+        if isinstance(result, SceneDivision):
+            self.message(f'Scene division ready · {len(result.ranges)} blocks saved. '
+                         'Merge or split blocks, then Analyze Story.')
 
     def finished(self):
         completion_sound()
@@ -705,20 +709,16 @@ class MainWindow(QMainWindow):
             section = self.division_part()
             if not section:
                 raise ValueError('Choose a story part on Start first.')
-            from prose_to_video.pipeline.chapter_sources import chapter_source
-            chapter_source(self.session, section, self._parts_text)
-            division = self.state.scene_divisions.get(section.identifier)
-            if division:
-                try:
-                    division.absolute_ranges(self._parts_text, section)
-                except ValueError:
-                    division = None
-            if division is None:
-                self.state.scene_divisions[section.identifier] = initial_division(
-                    self._parts_text, section, self.state.scenes)
-                self.state.save(self.session.root)
-            self.update_division_view()
-            self.message('Scene boundaries saved for this part. Merge or split blocks, then Analyze Story.')
+            settings = load_ai_settings()
+            if self.state.scene_detection == 'paragraph':
+                divide_part(self.session, self.state, section.identifier, None, settings)
+                self.update_division_view()
+                self.message('Paragraph scene boundaries saved. Merge or split blocks, then Analyze Story.')
+            else:
+                self.run(lambda cancel, progress: divide_part(
+                    self.session, self.state, section.identifier, make_provider(settings),
+                    settings, cancel, progress),
+                    description=f'Divide Scenes · Reading {section.heading or "Opening prose"} to find visual scenes')
         self.guarded(work)
 
     def change_scene_blocks(self, change):
@@ -1107,9 +1107,16 @@ class MainWindow(QMainWindow):
 
     def analyze(self):
         def work():
-            self.require(); settings=load_ai_settings()
-            self.run(lambda cancel,progress:analyze(self.session,self.state,make_provider(settings),settings,cancel,progress),
-                description='Analyze Story · Reading prose, identifying characters and places, and building scenes and image prompts')
+            self.require()
+            missing = [s.heading or 'Opening prose' for s in self._parts_sections
+                       if s.included and self._parts_text[s.body_start:s.end].strip()
+                       and s.identifier not in self.state.scene_divisions]
+            if missing:
+                raise ValueError('Click Divide Scenes for each selected part before Analyze Story: ' + ', '.join(missing))
+            settings=load_ai_settings()
+            self.run(lambda cancel,progress:analyze(self.session,self.state,make_provider(settings),settings,cancel,progress,
+                                                   require_divisions=True),
+                    description='Analyze Story · Reading prose, identifying characters and places, and writing scene details and image prompts')
         self.guarded(work)
 
     def identity(self,kind):

@@ -26,7 +26,7 @@ from prose_to_video.pipeline.character_detection import PRONOUNS
 from prose_to_video.pipeline.character_appearance import (
     CharacterAppearance, APPEARANCE_INSTRUCTIONS, grounded_appearances, age_version_groups)
 from prose_to_video.pipeline.scene_detection import _scene_prose
-from prose_to_video.pipeline.scene_division import SceneDivision
+from prose_to_video.pipeline.scene_division import SceneDivision, plan_beats
 from prose_to_video.pipeline.reference_composition import (
     CHARACTER_REFERENCE_PEOPLE_ONLY, CHARACTER_REFERENCE_SUBJECTS)
 from prose_to_video.utils.prose import read_prose
@@ -579,7 +579,7 @@ def prose_ranges(text, ranges, heading_ranges):
             for a, b in prose_content_ranges(text, lo, hi, heading_ranges)]
 
 
-def analyze(session, state, provider, settings, cancel=None, progress=lambda *_: None):
+def analyze(session, state, provider, settings, cancel=None, progress=lambda *_: None, *, require_divisions=False):
     cancel = cancel or Event()
     progress('Reading selected chapter exports and checking whether the story has changed')
     text = read_prose(session.project.resolved_prose(session.root))
@@ -601,6 +601,12 @@ def analyze(session, state, provider, settings, cancel=None, progress=lambda *_:
         raise ValueError('The manuscript has no prose paragraphs to turn into scenes')
     if not any(s.included and _scene_prose(text, s.body_start, s.end, heading_ranges) for s in sections):
         raise ValueError('Check at least one story part with prose in Start before analyzing')
+    if require_divisions:
+        missing = [s.heading or 'Opening prose' for s in sections
+                   if s.included and _scene_prose(text, s.body_start, s.end, heading_ranges)
+                   and s.identifier not in state.scene_divisions]
+        if missing:
+            raise ValueError('Click Divide Scenes for each selected part before Analyze Story: ' + ', '.join(missing))
     if state.prose_hash != digest and (state.prose_hash or state.scenes or state.checkpoints):
         if cancel.is_set():
             raise ValueError('Canceled; existing analysis retained')
@@ -797,12 +803,13 @@ Do not invent events or relationships. Use existing IDs for existing identities.
     state.save(session.root)
     if state.analysis_scene_detection != state.scene_detection:
         check()
-        # Keep image records/files, but old scene anchors and timing no longer apply.
-        state.scenes = []
-        state.analysis_plan = []
-        state.selected = {}
-        state.timeline = []
-        state.timeline_audio_hash = ''
+        if not require_divisions:
+            # Compatibility for callers that still request automatic analysis.
+            state.scenes = []
+            state.analysis_plan = []
+            state.selected = {}
+            state.timeline = []
+            state.timeline_audio_hash = ''
         state.analysis_scene_detection = state.scene_detection
         state.save(session.root)
     # Apply changed boundaries only to their own selected parts. Matching scenes
@@ -884,22 +891,8 @@ Do not invent events or relationships. Use existing IDs for existing identities.
             f'Choosing scene boundaries from changes in action, setting and viewpoint ({state.density.lower()} image density)')
         progress(description)
         if included:
-            result = request(f'beats-{number}', 'Divide passages into meaningful visual beats, one still per beat. '
-                'Choose action, setting, viewpoint, reveal or composition changes, not one per sentence. '
-                'For mixed action and technical explanation, use a separate explanatory beat when one '
-                'image cannot clearly communicate both. Keep continuous action together otherwise. '
-                'Cover every supplied ID once, in order, with contiguous inclusive first_id/last_id. '
-                f'Image density: {state.density}. Low favors fewer images; High favors more.',
-                {'passages': [{'id': i, 'text': analysis_text[a:b]} for i,(a,b) in enumerate(block,1)]}, Beats, description)
-            pos = 1
-            for beat in result.beats:
-                if beat.first_id != pos or beat.last_id < pos or beat.last_id > len(block):
-                    discard_invalid(result)
-                    raise ValueError('AI returned a gap or overlap; retry analysis')
-                planned.append((block[pos-1][0], block[beat.last_id-1][1], included)); pos = beat.last_id+1
-            if pos != len(block)+1:
-                discard_invalid(result)
-                raise ValueError('AI did not cover every passage; retry analysis')
+            planned.extend((a, b, True) for a, b in plan_beats(
+                analysis_text, block, state.density, request, f'beats-{number}', description, discard_invalid))
         else: planned.append((block[0][0], block[-1][1], False))
     if state.analysis_plan:
         planned = state.analysis_plan
